@@ -292,11 +292,12 @@ fn partitions_block(r: &Reading) -> Element<'_, Message> {
             );
         }
         Load::Failed(e) => {
+            // A long error wraps in the space the retry button leaves.
             return with_button(
                 text(e.clone())
                     .size(SMALL_SIZE)
                     .style(text::danger)
-                    .wrapping(Wrapping::None)
+                    .width(Length::Fill)
                     .into(),
                 strings::RETRY,
                 Message::RefreshBounds,
