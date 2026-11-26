@@ -101,6 +101,42 @@ pub(crate) fn remaining(deadline: Instant, what: &str) -> Result<std::time::Dura
     }
 }
 
+/// Длина одного запроса метаданных при проверке связи: между запросами
+/// разбираются события клиента, и отказ во входе виден сразу.
+const PROBE_SLICE: Duration = Duration::from_millis(500);
+/// Ожидание одного события при разборе.
+const PROBE_POLL: Duration = Duration::from_millis(100);
+/// Больше событий за один разбор не читается.
+const PROBE_EVENTS: usize = 100;
+
+/// Проверка связи: запрос метаданных короткими отрезками до общего срока
+/// `OP_TIMEOUT`. Отказ во входе возвращается как `Error::Auth`, как только
+/// он пришёл.
+fn probe_connection(meta: &MetaConsumer, watch: &AuthWatch) -> Result<()> {
+    let deadline = Instant::now() + OP_TIMEOUT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let err = match meta.fetch_metadata(None, left.min(PROBE_SLICE)) {
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
+        // Колбэк ошибки вызывается из `poll`, а не из `fetch_metadata`.
+        // `poll` с нулевым таймаутом событий ошибки не отдаёт (проверено на
+        // тестовом брокере): ждём каждое не дольше `PROBE_POLL`.
+        for _ in 0..PROBE_EVENTS {
+            if meta.poll(PROBE_POLL).is_none() {
+                break;
+            }
+        }
+        if let Some(detail) = watch.rejected.lock().ok().and_then(|s| s.clone()) {
+            return Err(Error::Auth { detail });
+        }
+        if Instant::now() >= deadline {
+            return Err(err.into());
+        }
+    }
+}
+
 /// Дешёвый в клонировании дескриптор подключения к кластеру.
 #[derive(Clone)]
 pub struct Cluster {
@@ -160,23 +196,10 @@ impl Cluster {
             watch.clone(),
         )?);
         let probe = meta.clone();
-        let probed = tokio::task::spawn_blocking(move || {
-            let r = probe.fetch_metadata(None, OP_TIMEOUT).map(|_| ());
-            if r.is_err() {
-                // Колбэк ошибки вызывается из `poll`, а не из `fetch_metadata`.
-                let _ = probe.poll(Duration::from_millis(100));
-            }
-            r
-        })
-        .await
-        .map_err(join_err)?;
-        if let Err(e) = probed {
-            let rejected = watch.rejected.lock().ok().and_then(|s| s.clone());
-            return Err(match rejected {
-                Some(detail) => Error::Auth { detail },
-                None => e.into(),
-            });
-        }
+        let probe_watch = watch.clone();
+        tokio::task::spawn_blocking(move || probe_connection(&probe, &probe_watch))
+            .await
+            .map_err(join_err)??;
         Ok(Cluster {
             inner: Arc::new(Inner {
                 config,
