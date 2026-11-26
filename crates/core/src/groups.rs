@@ -39,7 +39,12 @@ fn join_err(e: tokio::task::JoinError) -> Error {
 }
 
 impl Cluster {
-    /// Группы по имени. У групп нового протокола состояние и участники могут
+    /// Группы по имени. Состояние: librdkafka 2.16 (`rdkafka.c`,
+    /// `rd_kafka_DescribeGroups_resp_cb`) заполняет `state` через
+    /// `RD_KAFKAP_STR_DUP`, то есть всегда непустым указателем (для
+    /// null-строки протокола — пустая строка), а при ошибке разбора
+    /// `rd_kafka_list_groups` возвращает ошибку, а не список с null.
+    /// Поэтому `state()` безопасен. У групп нового протокола состояние и участники могут
     /// отсутствовать: тогда состояние пустое, участников 0.
     pub async fn groups(&self) -> Result<Vec<GroupSummary>> {
         let meta = self.meta();
@@ -68,22 +73,25 @@ impl Cluster {
         let meta = self.meta();
         let consumer = self.consumer(group, &[])?;
         tokio::task::spawn_blocking(move || {
-            let md = meta.fetch_metadata(None, OP_TIMEOUT)?;
+            // Метаданные и зафиксированные смещения делят один общий срок.
+            let deadline = Instant::now() + OP_TIMEOUT;
+            let md = meta.fetch_metadata(None, remaining(deadline, "метаданные")?)?;
             let mut tpl = TopicPartitionList::new();
             for t in md.topics() {
                 for p in t.partitions() {
                     tpl.add_partition(t.name(), p.id());
                 }
             }
-            let committed = consumer.committed_offsets(tpl, OP_TIMEOUT)?;
-            let mut rows: Vec<(String, i32, i64)> = committed
-                .elements()
-                .iter()
-                .filter_map(|e| match e.offset() {
-                    Offset::Offset(o) => Some((e.topic().to_string(), e.partition(), o)),
-                    _ => None,
-                })
-                .collect();
+            let left = remaining(deadline, "зафиксированные смещения")?;
+            let committed = consumer.committed_offsets(tpl, left)?;
+            let mut rows: Vec<(String, i32, i64)> = Vec::new();
+            for e in committed.elements() {
+                // Ошибка партиции — не «нет фиксаций»: возвращаем её.
+                e.error()?;
+                if let Offset::Offset(o) = e.offset() {
+                    rows.push((e.topic().to_string(), e.partition(), o));
+                }
+            }
             rows.sort();
             // Один общий срок на все запросы границ.
             let deadline = Instant::now() + OP_TIMEOUT;

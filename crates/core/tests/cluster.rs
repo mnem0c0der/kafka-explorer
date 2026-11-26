@@ -92,17 +92,3 @@ async fn unreachable_broker_fails_within_timeout() {
     ));
     assert!(started.elapsed() < std::time::Duration::from_secs(15));
 }
-
-#[tokio::test]
-async fn dropping_cluster_returns_immediately() {
-    let c = cluster().await;
-    let c2 = c.clone();
-    drop(c);
-    let started = std::time::Instant::now();
-    drop(c2);
-    let took = started.elapsed();
-    assert!(
-        took < std::time::Duration::from_millis(200),
-        "drop занял {took:?}"
-    );
-}

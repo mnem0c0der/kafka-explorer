@@ -51,11 +51,16 @@ impl Drop for Inner {
     /// интерфейса) возвращался сразу.
     fn drop(&mut self) {
         if let Some(meta) = self.meta.take() {
-            let _ = std::thread::Builder::new()
-                .name("kafka-client-drop".into())
-                .spawn(move || drop(meta));
+            destroy_off_thread(meta);
         }
     }
+}
+
+/// Уничтожает значение в отдельном потоке; вызывающий не ждёт.
+fn destroy_off_thread<T: Send + 'static>(value: T) {
+    let _ = std::thread::Builder::new()
+        .name("kafka-client-drop".into())
+        .spawn(move || drop(value));
 }
 
 /// Оставшееся до общего срока время; по истечении — `Error::Timeout`.
@@ -194,5 +199,33 @@ impl Cluster {
             config.set(*k, *v);
         }
         build(&config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::destroy_off_thread;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct SlowDrop(mpsc::Sender<std::thread::ThreadId>);
+
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = self.0.send(std::thread::current().id());
+        }
+    }
+
+    #[test]
+    fn slow_destruction_does_not_block_the_caller() {
+        let (tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        destroy_off_thread(SlowDrop(tx));
+        assert!(started.elapsed() < Duration::from_millis(250));
+        let id = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("значение не уничтожено");
+        assert_ne!(id, std::thread::current().id());
     }
 }
