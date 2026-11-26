@@ -1,5 +1,7 @@
 //! Sidebar state: one `ClusterState` per profile, and the current selection.
 
+use std::fmt;
+
 use kafka_explorer_core::{Cluster, GroupSummary, TopicSummary};
 
 /// A list fetched from the cluster.
@@ -11,7 +13,7 @@ pub enum Load<T> {
     Failed(String),
 }
 
-#[derive(Debug)]
+/// `Debug` is written by hand so the typed password is never printed.
 pub enum Connection {
     Disconnected,
     /// The profile uses SASL and no password is stored; `input` is the field's text.
@@ -21,6 +23,30 @@ pub enum Connection {
     Connecting,
     Connected(Cluster),
     Failed(String),
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Connection::Disconnected => f.write_str("Disconnected"),
+            Connection::NeedsPassword { .. } => f
+                .debug_struct("NeedsPassword")
+                .field("input", &Masked)
+                .finish(),
+            Connection::Connecting => f.write_str("Connecting"),
+            Connection::Connected(c) => f.debug_tuple("Connected").field(c).finish(),
+            Connection::Failed(m) => f.debug_tuple("Failed").field(m).finish(),
+        }
+    }
+}
+
+/// Stands in for a secret in `Debug` output.
+pub struct Masked;
+
+impl fmt::Debug for Masked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
+    }
 }
 
 /// Which virtualised list of a profile a scroll event belongs to.
@@ -108,6 +134,17 @@ mod tests {
             partitions: 1,
             internal: name.starts_with("__"),
         }
+    }
+
+    #[test]
+    fn debug_hides_typed_password() {
+        let mut s = ClusterState::new();
+        s.connection = Connection::NeedsPassword {
+            input: "s3cret".into(),
+        };
+        let out = format!("{s:?}");
+        assert!(!out.contains("s3cret"), "{out}");
+        assert!(out.contains("NeedsPassword"), "{out}");
     }
 
     #[test]

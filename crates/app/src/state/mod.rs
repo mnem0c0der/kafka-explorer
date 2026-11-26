@@ -2,4 +2,4 @@
 
 pub mod sidebar;
 
-pub use sidebar::{ClusterState, Connection, ListKind, Load, Selection};
+pub use sidebar::{ClusterState, Connection, ListKind, Load, Masked, Selection};

@@ -1,6 +1,7 @@
 //! Application state, `update` and top-level view composition.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use kafka_explorer_core::{
     Cluster, Error, GroupSummary, SchemaSet, SecretStore, Security, Settings, TopicSummary,
 };
 
-use crate::state::{ClusterState, Connection, ListKind, Load, Selection};
+use crate::state::{ClusterState, Connection, ListKind, Load, Masked, Selection};
 use crate::{strings, view};
 
 pub struct App {
@@ -30,7 +31,8 @@ pub struct App {
     pending: HashMap<String, Vec<Handle>>,
 }
 
-#[derive(Debug, Clone)]
+/// `Debug` is written by hand so the typed password is never printed.
+#[derive(Clone)]
 pub enum Message {
     ToggleProfile(String),
     Connect(String),
@@ -47,6 +49,36 @@ pub enum Message {
     SelectGroup(String, String),
     /// A profile's topic or group list was scrolled to this vertical offset.
     ListScrolled(String, ListKind, f32),
+}
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Message::PasswordInput(p, _) => f
+                .debug_tuple("PasswordInput")
+                .field(p)
+                .field(&Masked)
+                .finish(),
+            Message::ToggleProfile(p) => f.debug_tuple("ToggleProfile").field(p).finish(),
+            Message::Connect(p) => f.debug_tuple("Connect").field(p).finish(),
+            Message::PasswordSubmit(p) => f.debug_tuple("PasswordSubmit").field(p).finish(),
+            Message::Connected(p, r) => f.debug_tuple("Connected").field(p).field(r).finish(),
+            Message::Disconnect(p) => f.debug_tuple("Disconnect").field(p).finish(),
+            Message::TopicsLoaded(p, r) => f.debug_tuple("TopicsLoaded").field(p).field(r).finish(),
+            Message::GroupsLoaded(p, r) => f.debug_tuple("GroupsLoaded").field(p).field(r).finish(),
+            Message::Refresh(p) => f.debug_tuple("Refresh").field(p).finish(),
+            Message::TopicSearch(p, v) => f.debug_tuple("TopicSearch").field(p).field(v).finish(),
+            Message::ShowInternal(p, v) => f.debug_tuple("ShowInternal").field(p).field(v).finish(),
+            Message::SelectTopic(p, v) => f.debug_tuple("SelectTopic").field(p).field(v).finish(),
+            Message::SelectGroup(p, v) => f.debug_tuple("SelectGroup").field(p).field(v).finish(),
+            Message::ListScrolled(p, k, y) => f
+                .debug_tuple("ListScrolled")
+                .field(p)
+                .field(k)
+                .field(y)
+                .finish(),
+        }
+    }
 }
 
 impl App {
@@ -377,6 +409,13 @@ mod tests {
     use super::test_support::{app_with, plain, sasl};
     use super::{App, Message};
     use crate::state::{Connection, Load, Selection};
+
+    #[test]
+    fn message_debug_hides_password() {
+        let out = format!("{:?}", Message::PasswordInput("p".into(), "s3cret".into()));
+        assert!(!out.contains("s3cret"), "{out}");
+        assert!(out.contains("PasswordInput"), "{out}");
+    }
 
     #[test]
     fn connect_plaintext_goes_connecting() {

@@ -1,9 +1,7 @@
 //! Left column: profiles and, under a connected one, its topics and groups.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Column, button, checkbox, column, container, row, scrollable, space, text, text_input,
-};
+use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Length};
 
 use crate::app::{App, Message};
@@ -25,12 +23,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let content: Element<'_, Message> = if profiles.is_empty() {
         text(strings::NO_PROFILES).into()
     } else {
-        Column::from_vec(profiles).spacing(12).into()
+        // `column` (unlike `Column::from_vec`) adopts the children's `Fill` width;
+        // a `Shrink` column would give the `Fill` header rows zero width.
+        column(profiles).spacing(12).into()
     };
-    container(scrollable(container(content).padding(8)).height(Length::Fill))
-        .width(WIDTH)
-        .height(Length::Fill)
-        .into()
+    // `spacing` embeds the scrollbars beside the content instead of over it.
+    container(
+        scrollable(container(content).padding(8))
+            .spacing(2)
+            .height(Length::Fill),
+    )
+    .width(WIDTH)
+    .height(Length::Fill)
+    .into()
 }
 
 fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a, Message> {
@@ -221,6 +226,7 @@ fn virtual_list<'a>(
         .extend(rows(range))
         .push(space().height(below));
     scrollable(content)
+        .spacing(2)
         .height(height)
         .on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y))
         .into()
@@ -233,10 +239,10 @@ fn list_row<'a>(
     on_press: Message,
 ) -> Element<'a, Message> {
     let content = row![
-        text(name)
-            .size(ROW_TEXT_SIZE)
-            .wrapping(Wrapping::None)
-            .width(Length::Fill),
+        // Long names are cut at the detail column instead of running under it.
+        container(text(name).size(ROW_TEXT_SIZE).wrapping(Wrapping::None))
+            .width(Length::Fill)
+            .clip(true),
         text(detail)
             .size(11)
             .wrapping(Wrapping::None)
