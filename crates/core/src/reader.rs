@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rdkafka::consumer::{BaseConsumer, Consumer};
-use rdkafka::error::KafkaError;
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::message::{BorrowedMessage, Headers, Message};
 use rdkafka::{Offset, TopicPartitionList};
 use tokio::sync::mpsc;
@@ -291,6 +291,8 @@ impl Reader {
         let page_size = req.page_size.max(1) as u64;
         let mut caught_up = false;
         let mut last_message = Instant::now();
+        // Последняя нефатальная ошибка: попадает в текст таймаута.
+        let mut last_error: Option<KafkaError> = None;
         loop {
             if !caught_up {
                 let scan = &self.scan;
@@ -315,7 +317,10 @@ impl Reader {
             match self.consumer.poll(POLL_INTERVAL) {
                 None => {
                     if !caught_up && last_message.elapsed() >= OP_TIMEOUT {
-                        let detail = format!("нет сообщений {} с", OP_TIMEOUT.as_secs());
+                        let mut detail = format!("нет сообщений {} с", OP_TIMEOUT.as_secs());
+                        if let Some(e) = &last_error {
+                            detail.push_str(&format!("; последняя ошибка: {e}"));
+                        }
                         return Ok(ReadEvent::Error(Error::Timeout { detail }));
                     }
                 }
@@ -327,7 +332,21 @@ impl Reader {
                         return Ok(ReadEvent::Error(e.into()));
                     }
                 }
-                Some(Err(e)) => return Ok(ReadEvent::Error(e.into())),
+                Some(Err(e)) if is_terminal(&e) => return Ok(ReadEvent::Error(e.into())),
+                Some(Err(e)) => {
+                    // Нефатальная ошибка (недоступный брокер, координатор группы, таймаут):
+                    // librdkafka переподключается сам, чтение продолжается.
+                    if caught_up
+                        && e.rdkafka_error_code() == Some(RDKafkaErrorCode::AllBrokersDown)
+                        && self
+                            .consumer
+                            .fetch_metadata(Some(&self.topic), OP_TIMEOUT)
+                            .is_err()
+                    {
+                        return Ok(ReadEvent::Error(e.into()));
+                    }
+                    last_error = Some(e);
+                }
                 Some(Ok(message)) => {
                     last_message = Instant::now();
                     let Some(taken) = self.scan.take(&message, filter, decoder, self.follow) else {
@@ -366,6 +385,25 @@ impl Reader {
         // Для потребителя без подписки (протокол перебалансировки NONE) librdkafka
         // допускает incremental_unassign вне обработчика перебалансировки.
         self.consumer.incremental_unassign(&tpl)
+    }
+}
+
+/// Ошибка из `poll`, после которой чтение не может продолжаться: фатальная ошибка
+/// клиента, отсутствие топика или партиции, отказ в доступе к топику или во входе.
+/// Остальные ошибки librdkafka переживает сама (переподключение, повтор запроса).
+fn is_terminal(e: &KafkaError) -> bool {
+    match e {
+        KafkaError::MessageConsumptionFatal(_) => true,
+        KafkaError::MessageConsumption(code) => matches!(
+            code,
+            RDKafkaErrorCode::UnknownTopicOrPartition
+                | RDKafkaErrorCode::UnknownTopic
+                | RDKafkaErrorCode::UnknownPartition
+                | RDKafkaErrorCode::TopicAuthorizationFailed
+                | RDKafkaErrorCode::Authentication
+                | RDKafkaErrorCode::SaslAuthenticationFailed
+        ),
+        _ => false,
     }
 }
 
@@ -479,4 +517,40 @@ struct Taken {
 /// Отправка с ожиданием места в канале; уничтоженный получатель останавливает чтение.
 fn send(tx: &mpsc::Sender<ReadEvent>, event: ReadEvent) -> std::result::Result<(), Stop> {
     tx.blocking_send(event).map_err(|_| Stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_terminal;
+    use rdkafka::error::{KafkaError, RDKafkaErrorCode as C};
+
+    #[test]
+    fn only_fatal_missing_and_denied_errors_end_a_read() {
+        let consumption = |c| is_terminal(&KafkaError::MessageConsumption(c));
+        for c in [
+            C::UnknownTopicOrPartition,
+            C::UnknownTopic,
+            C::UnknownPartition,
+            C::TopicAuthorizationFailed,
+            C::Authentication,
+            C::SaslAuthenticationFailed,
+        ] {
+            assert!(consumption(c), "{c:?}");
+        }
+        for c in [
+            C::BrokerTransportFailure,
+            C::AllBrokersDown,
+            C::Resolve,
+            C::GroupAuthorizationFailed,
+            C::NotCoordinator,
+            C::CoordinatorNotAvailable,
+            C::OperationTimedOut,
+            C::RequestTimedOut,
+        ] {
+            assert!(!consumption(c), "{c:?}");
+        }
+        assert!(is_terminal(&KafkaError::MessageConsumptionFatal(
+            C::BrokerTransportFailure
+        )));
+    }
 }

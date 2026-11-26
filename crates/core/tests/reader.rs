@@ -573,3 +573,58 @@ async fn dropping_following_stream_stops_reader() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+// Финальное исправление 1: ошибка одного брокера не обрывает чтение.
+
+/// Кластер, в списке адресов которого первым стоит мёртвый адрес.
+async fn cluster_with_dead_bootstrap() -> kafka_explorer_core::Cluster {
+    let mut p = profile();
+    p.bootstrap_servers = format!("127.0.0.1:1,{}", bootstrap());
+    kafka_explorer_core::Cluster::connect(&p, None)
+        .await
+        .expect("подключение через живой адрес")
+}
+
+#[tokio::test]
+async fn dead_bootstrap_entry_does_not_end_reads() {
+    let t = unique("deadbs");
+    create_topic(&t, 3).await;
+    for i in 0..30u8 {
+        produce(&t, (i % 3) as i32, None, Some(&[i]), None);
+    }
+    flush();
+    let c = cluster_with_dead_bootstrap().await;
+    for round in 0..10 {
+        let ev = collect(c.read(ReadRequest::new(&t), Decoder::Auto)).await;
+        assert_eq!(
+            ev.last(),
+            Some(&ReadEvent::Finished {
+                scanned: 30,
+                matched: 30
+            }),
+            "чтение {round}"
+        );
+        assert_eq!(records(&ev).len(), 30, "чтение {round}");
+    }
+}
+
+#[tokio::test]
+async fn dead_bootstrap_entry_does_not_end_follow() {
+    let t = unique("deadbsf");
+    seed_100(&t).await;
+    let c = cluster_with_dead_bootstrap().await;
+    let mut req = ReadRequest::new(&t);
+    req.start = StartAt::LastN(1);
+    req.follow = true;
+    let mut s = c.read(req, Decoder::Auto);
+    assert!(matches!(next(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 99));
+    assert_eq!(next(&mut s).await, Some(ReadEvent::CaughtUp));
+    // Дать мёртвому адресу время сообщить об ошибке соединения.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    produce(&t, 0, None, Some(b"fresh"), None);
+    flush();
+    assert!(
+        matches!(next(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 100),
+        "свежее сообщение после CaughtUp"
+    );
+}
