@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rdkafka::ClientConfig;
 use rdkafka::config::FromClientConfig;
@@ -32,7 +33,41 @@ pub struct PartitionBounds {
 struct Inner {
     /// Содержит пароль: наружу не отдаётся и в `Debug` не попадает.
     config: ClientConfig,
-    meta: Arc<BaseConsumer>,
+    /// `None` только внутри `Drop`.
+    meta: Option<Arc<BaseConsumer>>,
+}
+
+impl Inner {
+    fn meta(&self) -> Arc<BaseConsumer> {
+        self.meta
+            .clone()
+            .expect("клиент метаданных уже передан на уничтожение")
+    }
+}
+
+impl Drop for Inner {
+    /// Уничтожение клиента librdkafka может блокировать поток: отдаём его
+    /// отдельному потоку, чтобы `drop(Cluster)` (в приложении — в потоке
+    /// интерфейса) возвращался сразу.
+    fn drop(&mut self) {
+        if let Some(meta) = self.meta.take() {
+            let _ = std::thread::Builder::new()
+                .name("kafka-client-drop".into())
+                .spawn(move || drop(meta));
+        }
+    }
+}
+
+/// Оставшееся до общего срока время; по истечении — `Error::Timeout`.
+pub(crate) fn remaining(deadline: Instant, what: &str) -> Result<std::time::Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        Err(Error::Timeout {
+            detail: format!("{what}: время ожидания {} с истекло", OP_TIMEOUT.as_secs()),
+        })
+    } else {
+        Ok(left)
+    }
 }
 
 /// Дешёвый в клонировании дескриптор подключения к кластеру.
@@ -91,13 +126,16 @@ impl Cluster {
             .await
             .map_err(join_err)??;
         Ok(Cluster {
-            inner: Arc::new(Inner { config, meta }),
+            inner: Arc::new(Inner {
+                config,
+                meta: Some(meta),
+            }),
         })
     }
 
     /// Топики по имени, по возрастанию. Внутренние (`__*`) только по запросу.
     pub async fn topics(&self, include_internal: bool) -> Result<Vec<TopicSummary>> {
-        let meta = self.inner.meta.clone();
+        let meta = self.inner.meta();
         let md = tokio::task::spawn_blocking(move || meta.fetch_metadata(None, OP_TIMEOUT))
             .await
             .map_err(join_err)??;
@@ -117,13 +155,16 @@ impl Cluster {
 
     /// Границы всех партиций топика, по номеру партиции.
     pub async fn partition_bounds(&self, topic: &str) -> Result<Vec<PartitionBounds>> {
-        let meta = self.inner.meta.clone();
+        let meta = self.inner.meta();
         let topic = topic.to_string();
         tokio::task::spawn_blocking(move || {
-            partition_ids(&meta, &topic)?
-                .into_iter()
+            let ids = partition_ids(&meta, &topic)?;
+            // Один общий срок на все запросы границ.
+            let deadline = Instant::now() + OP_TIMEOUT;
+            ids.into_iter()
                 .map(|partition| {
-                    let (low, high) = meta.fetch_watermarks(&topic, partition, OP_TIMEOUT)?;
+                    let left = remaining(deadline, "границы партиций")?;
+                    let (low, high) = meta.fetch_watermarks(&topic, partition, left)?;
                     Ok(PartitionBounds {
                         partition,
                         low,
@@ -134,6 +175,11 @@ impl Cluster {
         })
         .await
         .map_err(join_err)?
+    }
+
+    /// Клиент метаданных: на нём выполняются запросы списка групп.
+    pub(crate) fn meta(&self) -> Arc<BaseConsumer> {
+        self.inner.meta()
     }
 
     /// Новый потребитель: конфигурация профиля, затем `group.id`, затем переопределения.
