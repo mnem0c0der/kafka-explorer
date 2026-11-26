@@ -126,7 +126,7 @@ impl fmt::Debug for SecretOutcome {
     }
 }
 
-/// Blocking; called only from a background task and from tests.
+/// Blocking; called only on the store's worker thread and from tests.
 pub fn run_secret_op(store: &dyn SecretStore, op: &SecretOp) -> SecretOutcome {
     let done = |r: kafka_explorer_core::Result<()>| match r {
         Ok(()) => SecretOutcome::Done,
@@ -172,8 +172,8 @@ pub fn run_secret_op(store: &dyn SecretStore, op: &SecretOp) -> SecretOutcome {
 
 /// The store's operations; `App::update` dispatches to them.
 impl App {
-    /// Starts `op` on a blocking thread under a new id; its result comes back
-    /// as `Message::SecretDone`.
+    /// Queues `op` for the store's worker thread under a new id; its result
+    /// comes back as `Message::SecretDone`.
     pub(crate) fn secret_task(&mut self, op: SecretOp) -> Task<Message> {
         let id = self.next_run_id();
         self.secret_task_as(id, op)

@@ -1673,7 +1673,7 @@ mod tests {
         let id = attempt(&a, "stage");
         let _ = a.update(Message::Disconnect("stage".into()));
         assert!(a.pending_secret_ops.is_empty());
-        // The blocking read finished anyway and its result arrives.
+        // The read on the store's worker finished anyway and its result arrives.
         let _ = a.update(Message::SecretDone(
             id,
             SecretOp::Get {

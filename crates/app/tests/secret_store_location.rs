@@ -1,5 +1,5 @@
 //! Guard: the password store is called only from `src/state/secrets.rs`,
-//! whose operations run on a blocking thread. A store call anywhere else
+//! whose operations run on the store's own worker thread. A store call anywhere else
 //! (in `update` above all) could freeze the window behind a keychain dialog.
 
 use std::fs;
@@ -19,7 +19,8 @@ fn code(src: &str) -> String {
 }
 
 /// What counts as reaching the store: a method of the app's `secrets`
-/// field, a `SecretStore` method by path, or the blocking runner.
+/// field, a `SecretStore` method by path, or `run_secret_op`, which the
+/// worker thread calls.
 fn store_calls(code: &str) -> Vec<(usize, String)> {
     const PATTERNS: [&str; 3] = ["secrets.", "SecretStore::", "run_secret_op("];
     code.lines()
