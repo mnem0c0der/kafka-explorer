@@ -153,6 +153,11 @@ impl App {
         if let Some(r) = &mut self.reading {
             let page = r.page_at(index);
             if index > 0 && page.text.is_empty() {
+                // The next page after one that said more follows is never empty.
+                debug_assert!(
+                    !(index == r.page_index + 1 && r.page_has_more),
+                    "page {index} is empty after a page that said more follows"
+                );
                 return;
             }
             r.page_index = index;

@@ -207,8 +207,8 @@ struct Frame<'a> {
 }
 
 impl Tree {
-    /// The tree of `value`, opened level by level while the rows of the next
-    /// level would fit in `AUTO_EXPAND_ROWS` too.
+    /// The tree of `value`, opened level by level from the root while the
+    /// visible rows stay within `AUTO_EXPAND_ROWS`.
     pub fn new(value: &Value) -> Tree {
         let mut tree = Tree {
             rows: Vec::new(),
@@ -226,8 +226,9 @@ impl Tree {
         &self.rows
     }
 
-    /// Opens or closes the object or array `id`; the open nodes under it are
-    /// kept, so it opens again as it was.
+    /// Opens or closes the object or array `id`. Closing keeps which nodes
+    /// under it are open, so they open again with it; the node itself opens
+    /// again with its first `CHILD_PAGE` children, whatever «More» had shown.
     pub fn toggle(&mut self, value: &Value, id: NodeId) {
         let Some(i) = self.row_of(id) else {
             return;
@@ -356,8 +357,9 @@ impl Tree {
         }
     }
 
-    /// Opens whole levels, breadth first, while the rows they show and the
-    /// rows the level below them would show stay within `AUTO_EXPAND_ROWS`.
+    /// Opens whole levels, breadth first, while the visible rows after opening
+    /// a level stay within `AUTO_EXPAND_ROWS`; the first level that would
+    /// pass it stays closed.
     fn auto_open(&mut self, value: &Value) {
         let shows = |n: &Value| {
             let l = len(n);
@@ -382,10 +384,6 @@ impl Tree {
                     }
                     child_id += self.size(child, child_id);
                 }
-            }
-            let below: usize = next.iter().map(|(n, _)| shows(n)).sum();
-            if rows + added + below > AUTO_EXPAND_ROWS {
-                break;
             }
             for &(node, node_id) in &level {
                 self.open.insert(node_id, len(node).min(CHILD_PAGE));
@@ -609,10 +607,41 @@ mod tests {
         let v = json!({ "items": big });
         let t = Tree::new(&v);
         assert!(t.rows().len() <= AUTO_EXPAND_ROWS);
+        // The objects open (1 502 rows); their `x` arrays would pass the budget.
+        // (The plan's test asked for a closed object; the controller's ruling
+        // in fix round 1 asks for any closed container.)
+        assert!(t.rows().iter().any(
+            |r| !r.expanded && matches!(r.kind, RowKind::Object { .. } | RowKind::Array { .. })
+        ));
+    }
+
+    #[test]
+    fn a_large_message_opens_its_root_and_leaves_the_big_array_closed() {
+        let rows: Vec<_> = (0..15_000)
+            .map(|n| json!({"n": n, "text": format!("строка {n}")}))
+            .collect();
+        let v = json!({"id": 1, "rows": rows});
+        let t = Tree::new(&v);
+        assert_eq!(labels(&t), vec!["", "  id", "  rows"]);
+        assert!(t.rows()[0].expanded);
+        assert_eq!(t.rows()[2].kind, RowKind::Array { len: 15_000 });
+        assert!(!t.rows()[2].expanded);
+    }
+
+    #[test]
+    fn a_root_array_too_long_for_the_budget_stays_closed() {
+        let v = json!((0..1_000_000).collect::<Vec<u32>>());
+        let t = Tree::new(&v);
+        assert_eq!(t.rows().len(), 1);
+        assert!(!t.rows()[0].expanded);
+        // A small document is still opened whole.
+        let v = json!({"a": {"b": [1, {"c": [2]}]}});
+        let t = Tree::new(&v);
+        assert_eq!(t.rows().len(), 7);
         assert!(
             t.rows()
                 .iter()
-                .any(|r| !r.expanded && matches!(r.kind, RowKind::Object { .. }))
+                .all(|r| r.expanded || matches!(r.kind, RowKind::Scalar(_)))
         );
     }
 

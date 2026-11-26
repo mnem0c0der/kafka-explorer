@@ -487,4 +487,54 @@ mod tests {
         );
         assert_eq!(page(&PageSource::Key(None), 0, 1000).text, "null");
     }
+
+    /// Pages `source` to its end: every page but the last is non-empty, and
+    /// the pages joined give the whole text.
+    fn assert_pages_cover(source: &PageSource<'_>, size: usize) -> String {
+        let all = pages(source, size);
+        for (i, p) in all.iter().enumerate() {
+            assert!(p.text.len() <= size, "page {i}: {} bytes", p.text.len());
+            if i + 1 < all.len() {
+                assert!(!p.text.is_empty(), "page {i} of {} is empty", all.len());
+            }
+        }
+        assert!(all.len() > 2, "{} pages", all.len());
+        all.into_iter().map(|p| p.text).collect()
+    }
+
+    #[test]
+    fn json_of_many_small_objects_with_cyrillic_is_paged_to_its_end() {
+        let rows: Vec<_> = (0..15_000)
+            .map(|n| serde_json::json!({"n": n, "text": format!("строка {n}")}))
+            .collect();
+        let v = serde_json::json!({"id": 1, "rows": rows});
+        let d = Decoded::Json(v.clone());
+        let text = assert_pages_cover(&PageSource::Value(&d), 64 * 1024);
+        assert_eq!(text, serde_json::to_string_pretty(&v).unwrap());
+    }
+
+    #[test]
+    fn mixed_text_key_and_header_are_paged_to_their_end() {
+        let text: String = (0..30_000)
+            .map(|i| {
+                if i % 3 == 0 {
+                    format!("line {i}\n")
+                } else {
+                    format!("строка {i} ёж\n")
+                }
+            })
+            .collect();
+        let d = Decoded::Text(text.clone());
+        assert_eq!(assert_pages_cover(&PageSource::Value(&d), 64 * 1024), text);
+        let key = text.clone().into_bytes();
+        assert_eq!(
+            assert_pages_cover(&PageSource::Key(Some(&key)), 64 * 1024),
+            text
+        );
+        let headers = vec![("имя".to_string(), key)];
+        assert_eq!(
+            assert_pages_cover(&PageSource::Headers(&headers), 64 * 1024),
+            headers_text(&headers)
+        );
+    }
 }

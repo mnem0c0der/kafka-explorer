@@ -1977,4 +1977,29 @@ mod tests {
         let r = a.reading.as_ref().unwrap();
         assert!(r.selected.is_none() && r.tree.is_none());
     }
+
+    /// A value built like `demo-huge`'s first record: 15 000 small objects
+    /// with Cyrillic strings, about 620 KiB of JSON.
+    fn many_rows() -> serde_json::Value {
+        let rows: Vec<_> = (0..15_000)
+            .map(|n| serde_json::json!({"n": n, "text": format!("строка {n}")}))
+            .collect();
+        serde_json::json!({"id": 1, "rows": rows})
+    }
+
+    #[test]
+    fn next_page_of_a_large_json_value_shows_the_following_text() {
+        let mut a = reading_app_with(vec![json_rec(0, 0, many_rows())]);
+        let _ = a.update(Message::SelectRecord(0, 0));
+        let _ = a.update(Message::DetailMode(DetailMode::Text));
+        let r = a.reading.as_ref().unwrap();
+        assert!(r.page_has_more);
+        let first = r.detail.text();
+        let _ = a.update(Message::DetailPage(1));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(r.page_index, 1);
+        let second = r.detail.text();
+        assert!(!second.trim().is_empty());
+        assert_ne!(first, second);
+    }
 }
