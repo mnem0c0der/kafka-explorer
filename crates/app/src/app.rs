@@ -14,7 +14,7 @@ use kafka_explorer_core::{
 };
 
 use crate::state::reading::{DecoderOption, decoder_options};
-use crate::state::secrets::{PendingSecretOps, SecretOp, SecretOutcome};
+use crate::state::secrets::{SecretOp, SecretOutcome, SecretQueue};
 use crate::state::{
     ClusterState, Connection, DetailTab, FormField, GroupView, ListKind, Load, Masked, Pane,
     ProfileForm, ReadField, Reading, Selection,
@@ -45,10 +45,15 @@ pub struct App {
     pub notice: Option<String>,
     /// Abort handles of each profile's running tasks (password read, connect, list loads).
     pub(crate) pending: HashMap<String, Vec<Handle>>,
-    /// Password store operations whose results are awaited.
-    pub pending_secret_ops: PendingSecretOps,
+    /// Password store operations whose results are awaited, by id, held
+    /// `redacted` (without passwords).
+    pub pending_secret_ops: BTreeMap<u64, SecretOp>,
+    /// The worker that runs the store operations in order.
+    pub(crate) secret_queue: SecretQueue,
     /// The form's running connection check.
     pub(crate) form_test: Option<Handle>,
+    /// Id of the connection check whose result is awaited; any other is stale.
+    pub(crate) form_test_id: u64,
     /// The reading panel of the selected topic.
     pub reading: Option<Reading>,
     /// The consumer group screen; never open together with `reading`.
@@ -100,7 +105,8 @@ pub enum Message {
     /// An action of the form's extra-parameters editor.
     FormExtraAction(text_editor::Action),
     FormTest,
-    FormTested(Result<(), Error>),
+    /// The result of the form's connection check with this id.
+    FormTested(u64, Result<(), Error>),
     FormTestCancel,
     FormSave,
     FormCancel,
@@ -112,8 +118,8 @@ pub enum Message {
     /// The result of the schema load with this id: the types that compiled
     /// and the files that failed.
     SchemasLoaded(u64, Result<(SchemaSet, Vec<Error>), Error>),
-    /// Partition bounds of (profile, topic).
-    BoundsLoaded(String, String, Result<Vec<PartitionBounds>, Error>),
+    /// Partition bounds of the load with this id.
+    BoundsLoaded(u64, Result<Vec<PartitionBounds>, Error>),
     RefreshBounds,
     CancelBounds,
     ReadField(ReadField),
@@ -188,7 +194,7 @@ impl fmt::Debug for Message {
             Message::DeleteProfile(p) => f.debug_tuple("DeleteProfile").field(p).finish(),
             Message::FormExtraAction(a) => f.debug_tuple("FormExtraAction").field(a).finish(),
             Message::FormTest => f.write_str("FormTest"),
-            Message::FormTested(r) => f.debug_tuple("FormTested").field(r).finish(),
+            Message::FormTested(id, r) => f.debug_tuple("FormTested").field(id).field(r).finish(),
             Message::FormTestCancel => f.write_str("FormTestCancel"),
             Message::FormSave => f.write_str("FormSave"),
             Message::FormCancel => f.write_str("FormCancel"),
@@ -205,12 +211,9 @@ impl fmt::Debug for Message {
                         .map(|(s, failed)| (s.message_types().len(), failed.len())),
                 )
                 .finish(),
-            Message::BoundsLoaded(p, t, r) => f
-                .debug_tuple("BoundsLoaded")
-                .field(p)
-                .field(t)
-                .field(r)
-                .finish(),
+            Message::BoundsLoaded(id, r) => {
+                f.debug_tuple("BoundsLoaded").field(id).field(r).finish()
+            }
             Message::RefreshBounds => f.write_str("RefreshBounds"),
             Message::CancelBounds => f.write_str("CancelBounds"),
             Message::ReadField(v) => f.debug_tuple("ReadField").field(v).finish(),
@@ -244,7 +247,7 @@ impl Message {
                 | Message::TopicsLoaded(..)
                 | Message::GroupsLoaded(..)
                 | Message::ListScrolled(..)
-                | Message::FormTested(_)
+                | Message::FormTested(..)
                 | Message::ProtoDirPicked(_)
                 | Message::SchemasLoaded(..)
                 | Message::BoundsLoaded(..)
@@ -288,8 +291,10 @@ impl App {
             delete_armed: None,
             notice: None,
             pending: HashMap::new(),
-            pending_secret_ops: PendingSecretOps::default(),
+            pending_secret_ops: BTreeMap::new(),
+            secret_queue: SecretQueue::default(),
             form_test: None,
+            form_test_id: 0,
             reading: None,
             group_view: None,
             lag_handle: None,
@@ -432,9 +437,10 @@ impl App {
                 Task::none()
             }
             Message::FormTest => self.form_test(),
-            Message::FormTested(result) => {
+            Message::FormTested(id, result) => {
                 if let Some(form) = &mut self.form
                     && form.test == Load::Loading
+                    && id == self.form_test_id
                 {
                     form.test = loaded(result);
                 }
@@ -482,8 +488,8 @@ impl App {
                 self.schemas_loaded(id, result);
                 Task::none()
             }
-            Message::BoundsLoaded(profile, topic, result) => {
-                self.bounds_loaded(profile, topic, result);
+            Message::BoundsLoaded(id, result) => {
+                self.bounds_loaded(id, result);
                 Task::none()
             }
             Message::RefreshBounds => self.load_bounds(),
@@ -704,7 +710,7 @@ fn schema_error_text(e: &Error) -> String {
 pub mod test_support {
     use std::collections::BTreeMap;
     use std::ops::{Deref, DerefMut};
-    use std::sync::Arc;
+    use std::sync::{Arc, mpsc};
 
     use kafka_explorer_core::{
         Cluster, Decoded, MemoryStore, Profile, Record, SaslMechanism, SecretStore, Security,
@@ -713,18 +719,30 @@ pub mod test_support {
 
     use super::{App, Message};
     use crate::state::Connection;
-    use crate::state::secrets::run_secret_op;
+    use crate::state::secrets::{SecretJob, run_secret_op};
 
-    /// Runs the queued password store operations in place of their background
-    /// tasks, in order, and hands each result to `update`, until none is left.
-    pub fn settle(a: &mut App) {
-        while let Some((id, op)) = a.pending_secret_ops.first_queued() {
-            let outcome = run_secret_op(&*a.secrets, &op);
-            let _ = a.update(Message::SecretDone(id, op.redacted(), outcome));
-            assert!(
-                !a.pending_secret_ops.contains(id),
-                "the result of operation {id} was not taken"
-            );
+    /// Runs the queued password store operations as the store's worker would:
+    /// one at a time, in the order queued, skipping cancelled ones. Each result
+    /// goes to `update` (or, for a lookup the app does not track, to its
+    /// reply), until the queue is empty.
+    pub fn settle(a: &mut TestApp) {
+        while let Ok(job) = a.secret_jobs.try_recv() {
+            let SecretJob { id, op, reply } = job;
+            if a.app.secret_queue.cancelled.take(id) {
+                continue;
+            }
+            let outcome = run_secret_op(&*a.app.secrets, &op);
+            if a.app.pending_secret_ops.contains_key(&id) {
+                let _ = a
+                    .app
+                    .update(Message::SecretDone(id, op.redacted(), outcome));
+                assert!(
+                    !a.app.pending_secret_ops.contains_key(&id),
+                    "the result of operation {id} was not taken"
+                );
+            } else {
+                let _ = reply.send(outcome);
+            }
         }
     }
 
@@ -756,6 +774,8 @@ pub mod test_support {
     /// the folder is removed when the test drops it.
     pub struct TestApp {
         app: App,
+        /// The other end of the app's store queue: `settle` runs these jobs.
+        secret_jobs: mpsc::Receiver<SecretJob>,
         _dir: tempfile::TempDir,
     }
 
@@ -788,8 +808,12 @@ pub mod test_support {
         }
         .save(&path)
         .unwrap();
+        let mut app = App::new(path, store);
+        let (sender, secret_jobs) = mpsc::channel();
+        app.secret_queue.sender = Some(sender);
         TestApp {
-            app: App::new(path, store),
+            app,
+            secret_jobs,
             _dir: dir,
         }
     }
@@ -1539,7 +1563,7 @@ mod tests {
         ));
         // The write is queued, but the app keeps it without the password.
         assert_eq!(a.pending_secret_ops.len(), 1);
-        assert!(a.pending_secret_ops.ops().all(|op| *op == op.redacted()));
+        assert!(a.pending_secret_ops.values().all(|op| *op == op.redacted()));
         settle(&mut a);
         assert_eq!(a.secrets.get("stage").unwrap(), Some("s3cret".into()));
     }
@@ -1648,12 +1672,9 @@ mod tests {
     fn cancelled_loads_drop_their_late_results() {
         let mut a = connected_app("local");
         let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let id = a.reading.as_ref().unwrap().bounds_request;
         let _ = a.update(Message::CancelBounds);
-        let _ = a.update(Message::BoundsLoaded(
-            "local".into(),
-            "orders".into(),
-            Ok(vec![]),
-        ));
+        let _ = a.update(Message::BoundsLoaded(id, Ok(vec![])));
         assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Idle);
         // «Обновить» next to "not loaded" loads them again.
         let _ = a.update(Message::RefreshBounds);
@@ -1675,9 +1696,94 @@ mod tests {
         let _ = a.update(Message::NewProfile);
         fill_plain_form(&mut a, "x");
         let _ = a.update(Message::FormTest);
+        let id = a.form_test_id;
         let _ = a.update(Message::FormTestCancel);
-        let _ = a.update(Message::FormTested(Ok(())));
+        let _ = a.update(Message::FormTested(id, Ok(())));
         assert_eq!(a.form.as_ref().unwrap().test, Load::Idle);
+    }
+
+    #[test]
+    fn delete_then_recreate_keeps_the_new_password() {
+        let mut a = app_with(vec![sasl("stage")]);
+        a.secrets.set("stage", "old").unwrap();
+        let _ = a.update(Message::DeleteProfile("stage".into()));
+        save_new_sasl_profile(&mut a, "stage", "new");
+        settle(&mut a);
+        assert_eq!(a.secrets.get("stage").unwrap(), Some("new".into()));
+    }
+
+    #[test]
+    fn submitted_password_is_moved_by_a_rename_queued_after_it() {
+        let mut a = app_with(vec![sasl("stage")]);
+        let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
+        let _ = a.update(Message::PasswordInput("stage".into(), "pw".into()));
+        let _ = a.update(Message::PasswordSubmit("stage".into()));
+        let _ = a.update(Message::EditProfile("stage".into()));
+        a.form.as_mut().unwrap().name = "prod".into();
+        let _ = a.update(Message::FormSave);
+        settle(&mut a);
+        assert_eq!(a.secrets.get("stage").unwrap(), None);
+        assert_eq!(a.secrets.get("prod").unwrap(), Some("pw".into()));
+    }
+
+    #[test]
+    fn connect_right_after_saving_finds_the_new_password() {
+        let mut a = app_with(vec![]);
+        save_new_sasl_profile(&mut a, "stage", "pw");
+        let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Connecting
+        ));
+    }
+
+    #[test]
+    fn cancelled_password_read_does_not_hold_up_the_writes_behind_it() {
+        let mut a = app_with(vec![sasl("stage")]);
+        let _ = a.update(Message::Connect("stage".into()));
+        let _ = a.update(Message::Disconnect("stage".into()));
+        save_new_sasl_profile(&mut a, "other", "pw");
+        settle(&mut a);
+        assert_eq!(a.secrets.get("other").unwrap(), Some("pw".into()));
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Disconnected
+        ));
+        assert!(a.pending_secret_ops.is_empty());
+    }
+
+    #[test]
+    fn bounds_of_a_cancelled_load_are_dropped_after_a_new_load() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let first = a.reading.as_ref().unwrap().bounds_request;
+        let _ = a.update(Message::CancelBounds);
+        let _ = a.update(Message::RefreshBounds);
+        assert_ne!(a.reading.as_ref().unwrap().bounds_request, first);
+        let _ = a.update(Message::BoundsLoaded(first, Ok(vec![])));
+        assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Loading);
+        let current = a.reading.as_ref().unwrap().bounds_request;
+        let _ = a.update(Message::BoundsLoaded(current, Ok(vec![])));
+        assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Ready(vec![]));
+    }
+
+    #[test]
+    fn result_of_a_cancelled_form_check_is_dropped_after_a_new_check() {
+        let mut a = app_with(vec![]);
+        let _ = a.update(Message::NewProfile);
+        fill_plain_form(&mut a, "x");
+        let _ = a.update(Message::FormTest);
+        let first = a.form_test_id;
+        let _ = a.update(Message::FormTestCancel);
+        let _ = a.update(Message::FormTest);
+        assert_ne!(a.form_test_id, first);
+        let _ = a.update(Message::FormTested(first, Ok(())));
+        assert_eq!(a.form.as_ref().unwrap().test, Load::Loading);
+        let current = a.form_test_id;
+        let _ = a.update(Message::FormTested(current, Ok(())));
+        assert_eq!(a.form.as_ref().unwrap().test, Load::Ready(()));
     }
 
     #[test]

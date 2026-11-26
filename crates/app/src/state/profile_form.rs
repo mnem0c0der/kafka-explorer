@@ -255,28 +255,25 @@ impl App {
     /// the field is empty, read inside the check's task) and reports the
     /// result in `form.test`.
     pub(crate) fn form_test(&mut self) -> Task<Message> {
-        let Some(form) = &self.form else {
-            return Task::none();
-        };
-        let profile = form.to_profile(&self.settings.profiles);
-        let typed = (form.uses_sasl() && !form.password.is_empty()).then(|| form.password.clone());
-        let lookup = match &form.original_name {
-            Some(name) if form.uses_sasl() && typed.is_none() => {
-                Some(self.password_lookup(name.clone()))
-            }
-            _ => None,
-        };
         let Some(form) = &mut self.form else {
             return Task::none();
         };
-        let profile = match profile {
+        let profile = match form.to_profile(&self.settings.profiles) {
             Ok(p) => p,
             Err(e) => {
                 form.test = Load::Failed(e);
                 return Task::none();
             }
         };
+        let typed = (form.uses_sasl() && !form.password.is_empty()).then(|| form.password.clone());
+        let stored = form
+            .original_name
+            .clone()
+            .filter(|_| form.uses_sasl() && typed.is_none());
         form.test = Load::Loading;
+        let lookup = stored.map(|name| self.password_lookup(name));
+        let id = self.next_run_id();
+        self.form_test_id = id;
         let (task, handle) = Task::perform(
             async move {
                 let password = match lookup {
@@ -287,7 +284,7 @@ impl App {
                     .await
                     .map(drop)
             },
-            Message::FormTested,
+            move |r| Message::FormTested(id, r),
         )
         .abortable();
         if let Some(old) = self.form_test.replace(handle) {
@@ -296,14 +293,17 @@ impl App {
         task
     }
 
-    /// Stops the running connection check; the form shows no result.
+    /// Stops the running connection check; the form shows no result. The
+    /// check moves to a fresh id, so its late answer is dropped.
     pub(crate) fn form_test_cancel(&mut self) {
-        if let Some(form) = &mut self.form
-            && form.test == Load::Loading
-        {
-            if let Some(handle) = self.form_test.take() {
-                handle.abort();
-            }
+        if self.form.as_ref().is_none_or(|f| f.test != Load::Loading) {
+            return;
+        }
+        if let Some(handle) = self.form_test.take() {
+            handle.abort();
+        }
+        self.form_test_id = self.next_run_id();
+        if let Some(form) = &mut self.form {
             form.test = Load::Idle;
         }
     }

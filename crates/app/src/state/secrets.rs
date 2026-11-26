@@ -1,11 +1,16 @@
 //! Password store operations. A system keychain may block on an access
 //! dialog, so `update` never calls the store: it queues a `SecretOp`, which
-//! runs on a blocking thread and comes back as `Message::SecretDone`.
+//! runs on the store's own worker thread and comes back as
+//! `Message::SecretDone`. The worker runs the operations one at a time in the
+//! order queued, so a read sees every write queued before it and two writes
+//! to one entry land in the order they were made.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::fmt;
+use std::sync::{Arc, Mutex, mpsc};
 
 use iced::Task;
+use iced::futures::channel::oneshot;
 use kafka_explorer_core::SecretStore;
 
 use super::{Connection, Masked};
@@ -174,20 +179,17 @@ impl App {
         self.secret_task_as(id, op)
     }
 
-    /// Starts `op` under `id`. A connect attempt reads its password under the
+    /// Queues `op` under `id`. A connect attempt reads its password under the
     /// attempt's own id, so one id tells whether the read is still wanted.
     pub(crate) fn secret_task_as(&mut self, id: u64, op: SecretOp) -> Task<Message> {
-        self.pending_secret_ops.insert(id, &op);
-        let store = self.secrets.clone();
-        // The password stays inside the blocking closure; the reply carries none.
+        // The password travels with the job to the worker; the app keeps
+        // the operation without it, and the reply carries none.
+        self.pending_secret_ops.insert(id, op.redacted());
         let reply = op.redacted();
         let if_lost = op.redacted();
+        let answer = self.secret_queue.submit(&self.secrets, id, op);
         Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || run_secret_op(&*store, &op))
-                    .await
-                    .unwrap_or_else(|e| if_lost.failure(e))
-            },
+            async move { answer.await.unwrap_or_else(|e| if_lost.failure(e)) },
             move |outcome| Message::SecretDone(id, reply, outcome),
         )
     }
@@ -200,7 +202,7 @@ impl App {
         op: SecretOp,
         outcome: SecretOutcome,
     ) -> Task<Message> {
-        if self.pending_secret_ops.remove(id).is_none() {
+        if self.pending_secret_ops.remove(&id).is_none() {
             return Task::none();
         }
         match (op, outcome) {
@@ -241,23 +243,34 @@ impl App {
         }
     }
 
-    /// Forgets the password read of `profile`'s connect attempt, if one runs.
+    /// Forgets the password read of `profile`'s connect attempt: not started,
+    /// it is skipped; already running, its result is dropped.
     pub(crate) fn drop_password_fetch(&mut self, profile: &str) {
-        self.pending_secret_ops
-            .retain(|op| !matches!(op, SecretOp::Get { profile: p } if p == profile));
+        let reads: Vec<u64> = self
+            .pending_secret_ops
+            .iter()
+            .filter(|(_, op)| matches!(op, SecretOp::Get { profile: p } if p == profile))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in reads {
+            self.pending_secret_ops.remove(&id);
+            self.secret_queue.cancel(id);
+        }
     }
 
-    /// A future reading `profile`'s stored password on a blocking thread, for
-    /// a task that runs outside `update` (the form's connection check). A
-    /// store that cannot be read gives `None`.
+    /// A future reading `profile`'s stored password through the queue, for a
+    /// task that runs outside `update` (the form's connection check). A store
+    /// that cannot be read gives `None`.
     pub(crate) fn password_lookup(
-        &self,
+        &mut self,
         profile: String,
     ) -> impl Future<Output = Option<String>> + Send + 'static {
-        let store = self.secrets.clone();
+        let id = self.next_run_id();
+        let answer = self
+            .secret_queue
+            .submit(&self.secrets, id, SecretOp::Get { profile });
         async move {
-            let op = SecretOp::Get { profile };
-            match tokio::task::spawn_blocking(move || run_secret_op(&*store, &op)).await {
+            match answer.await {
                 Ok(SecretOutcome::Fetched(password)) => password,
                 _ => None,
             }
@@ -271,65 +284,104 @@ impl App {
     }
 }
 
-/// The store operations whose results are awaited, by id. Passwords are not
-/// kept here: each operation is held `redacted`.
-#[derive(Default)]
-pub struct PendingSecretOps {
-    ops: BTreeMap<u64, SecretOp>,
-    /// Test builds only: the operations as queued, for `test_support::settle`,
-    /// which runs them in place of the background tasks.
-    #[cfg(test)]
-    queued: BTreeMap<u64, SecretOp>,
+/// One operation for the store's worker; `reply` receives its outcome.
+pub struct SecretJob {
+    pub(crate) id: u64,
+    pub(crate) op: SecretOp,
+    pub(crate) reply: oneshot::Sender<SecretOutcome>,
 }
 
-impl PendingSecretOps {
-    fn insert(&mut self, id: u64, op: &SecretOp) {
-        self.ops.insert(id, op.redacted());
-        #[cfg(test)]
-        self.queued.insert(id, op.clone());
+/// The store's worker thread and its queue: operations run one at a time, in
+/// the order submitted. The thread starts with the first operation.
+#[derive(Default)]
+pub struct SecretQueue {
+    /// Where jobs go; the worker owns the other end. (Tests put their own
+    /// channel here and run the jobs with `test_support::settle`.)
+    pub(crate) sender: Option<mpsc::Sender<SecretJob>>,
+    /// Operations cancelled before they ran: the worker skips them.
+    pub(crate) cancelled: Cancelled,
+}
+
+/// Ids of cancelled operations, shared by the queue and its worker.
+#[derive(Clone, Default)]
+pub struct Cancelled(Arc<Mutex<HashSet<u64>>>);
+
+impl Cancelled {
+    fn set(&self) -> std::sync::MutexGuard<'_, HashSet<u64>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn remove(&mut self, id: u64) -> Option<SecretOp> {
-        #[cfg(test)]
-        self.queued.remove(&id);
-        self.ops.remove(&id)
+    fn add(&self, id: u64) {
+        self.set().insert(id);
     }
 
-    fn retain(&mut self, keep: impl Fn(&SecretOp) -> bool) {
-        self.ops.retain(|_, op| keep(op));
-        #[cfg(test)]
-        {
-            let ops = &self.ops;
-            self.queued.retain(|id, _| ops.contains_key(id));
+    /// Whether `id` was cancelled, forgetting it.
+    pub(crate) fn take(&self, id: u64) -> bool {
+        self.set().remove(&id)
+    }
+}
+
+impl SecretQueue {
+    /// Queues `op` behind every operation submitted before it.
+    pub fn submit(
+        &mut self,
+        store: &Arc<dyn SecretStore>,
+        id: u64,
+        op: SecretOp,
+    ) -> oneshot::Receiver<SecretOutcome> {
+        let (reply, answer) = oneshot::channel();
+        let job = SecretJob { id, op, reply };
+        let sender = match &self.sender {
+            Some(sender) => sender.clone(),
+            None => match spawn_worker(store.clone(), self.cancelled.clone()) {
+                Ok(sender) => self.sender.insert(sender).clone(),
+                Err(e) => {
+                    let _ = job.reply.send(job.op.failure(e));
+                    return answer;
+                }
+            },
+        };
+        if let Err(mpsc::SendError(job)) = sender.send(job) {
+            // The worker is gone; the next operation starts a new one.
+            self.sender = None;
+            let _ = job.reply.send(job.op.failure(mpsc::SendError(())));
         }
+        answer
     }
 
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.ops.len()
+    /// The operation `id` is no longer wanted: skipped if it has not started.
+    /// One already running finishes; its result is dropped by the app.
+    pub fn cancel(&self, id: u64) {
+        self.cancelled.add(id);
     }
+}
 
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.ops.is_empty()
-    }
-
-    /// The awaited operations, without passwords.
-    #[cfg(test)]
-    pub fn ops(&self) -> impl Iterator<Item = &SecretOp> {
-        self.ops.values()
-    }
-
-    /// The first queued operation with its id, password included.
-    #[cfg(test)]
-    pub fn first_queued(&self) -> Option<(u64, SecretOp)> {
-        self.queued.iter().next().map(|(id, op)| (*id, op.clone()))
-    }
-
-    #[cfg(test)]
-    pub fn contains(&self, id: u64) -> bool {
-        self.ops.contains_key(&id)
-    }
+/// Starts the worker: it runs each job in turn and answers it, skipping the
+/// cancelled ones, until the app drops the queue. A panicking store call
+/// drops that job's reply (its task reports a failure); the worker goes on.
+fn spawn_worker(
+    store: Arc<dyn SecretStore>,
+    cancelled: Cancelled,
+) -> std::io::Result<mpsc::Sender<SecretJob>> {
+    let (sender, jobs) = mpsc::channel::<SecretJob>();
+    std::thread::Builder::new()
+        .name("secret-store".into())
+        .spawn(move || {
+            for job in jobs {
+                if cancelled.take(job.id) {
+                    continue;
+                }
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_secret_op(&*store, &job.op)
+                }));
+                // A cancel that came while it ran is no longer needed.
+                cancelled.take(job.id);
+                if let Ok(outcome) = outcome {
+                    let _ = job.reply.send(outcome);
+                }
+            }
+        })?;
+    Ok(sender)
 }
 
 #[cfg(test)]
@@ -338,6 +390,104 @@ mod tests {
 
     use super::*;
     use crate::app::test_support::FailingSet;
+
+    /// A `MemoryStore` whose `delete` takes a while, as a keychain behind an
+    /// access dialog would.
+    #[derive(Default)]
+    struct SlowDelete(MemoryStore);
+
+    impl SecretStore for SlowDelete {
+        fn get(&self, profile: &str) -> kafka_explorer_core::Result<Option<String>> {
+            self.0.get(profile)
+        }
+        fn set(&self, profile: &str, password: &str) -> kafka_explorer_core::Result<()> {
+            self.0.set(profile, password)
+        }
+        fn delete(&self, profile: &str) -> kafka_explorer_core::Result<()> {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.0.delete(profile)
+        }
+        fn persistent(&self) -> bool {
+            false
+        }
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn operations_run_in_the_order_queued() {
+        let store = std::sync::Arc::new(SlowDelete::default());
+        let shared: std::sync::Arc<dyn SecretStore> = store.clone();
+        let mut queue = SecretQueue::default();
+        let delete = queue.submit(
+            &shared,
+            1,
+            SecretOp::Delete {
+                profile: "p".into(),
+            },
+        );
+        let set = queue.submit(
+            &shared,
+            2,
+            SecretOp::Set {
+                profile: "p".into(),
+                password: "pw".into(),
+            },
+        );
+        assert_eq!(
+            tokio::time::timeout(WAIT, delete).await.unwrap(),
+            Ok(SecretOutcome::Done)
+        );
+        assert_eq!(
+            tokio::time::timeout(WAIT, set).await.unwrap(),
+            Ok(SecretOutcome::Done)
+        );
+        // The slow delete ran first: the password written after it survives.
+        assert_eq!(store.get("p").unwrap(), Some("pw".into()));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_queued_operation_is_skipped_and_does_not_block_the_queue() {
+        let store = std::sync::Arc::new(SlowDelete::default());
+        store.set("p", "old").unwrap();
+        let shared: std::sync::Arc<dyn SecretStore> = store.clone();
+        let mut queue = SecretQueue::default();
+        // Keeps the worker busy while the read behind it is cancelled.
+        let busy = queue.submit(
+            &shared,
+            1,
+            SecretOp::Delete {
+                profile: "x".into(),
+            },
+        );
+        let get = queue.submit(
+            &shared,
+            2,
+            SecretOp::Get {
+                profile: "p".into(),
+            },
+        );
+        queue.cancel(2);
+        let set = queue.submit(
+            &shared,
+            3,
+            SecretOp::Set {
+                profile: "p".into(),
+                password: "new".into(),
+            },
+        );
+        assert_eq!(
+            tokio::time::timeout(WAIT, busy).await.unwrap(),
+            Ok(SecretOutcome::Done)
+        );
+        // Skipped: its reply is dropped unanswered.
+        assert!(tokio::time::timeout(WAIT, get).await.unwrap().is_err());
+        assert_eq!(
+            tokio::time::timeout(WAIT, set).await.unwrap(),
+            Ok(SecretOutcome::Done)
+        );
+        assert_eq!(store.get("p").unwrap(), Some("new".into()));
+    }
 
     #[test]
     fn get_set_delete_roundtrip() {

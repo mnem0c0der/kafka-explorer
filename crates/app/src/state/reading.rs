@@ -73,6 +73,8 @@ pub struct Reading {
     pub profile: String,
     pub topic: String,
     pub bounds: Load<Vec<PartitionBounds>>,
+    /// Id of the bounds load whose result is awaited; any other is stale.
+    pub bounds_request: u64,
     pub start: StartChoice,
     pub last_n: String,
     pub offset: String,
@@ -111,6 +113,7 @@ impl Reading {
             profile: profile.to_string(),
             topic: topic.to_string(),
             bounds: Load::Idle,
+            bounds_request: 0,
             start: StartChoice::LastN,
             last_n: DEFAULT_LAST_N.to_string(),
             offset: String::new(),
@@ -490,12 +493,22 @@ impl App {
         let mut reading = Reading::new(&profile, &topic, decoder);
         // Events still in flight from the previous topic's reads never match.
         reading.run_id = self.next_run_id();
+        let id = reading.run_id;
         self.reading = Some(reading);
-        Task::batch([self.load_bounds(), snap_table_to_top()])
+        Task::batch([self.load_bounds_as(id), snap_table_to_top()])
     }
 
-    /// (Re)loads the panel's partition bounds; a running load is replaced.
+    /// (Re)loads the panel's partition bounds under a new id; a running load
+    /// is replaced and its answer becomes stale.
     pub(crate) fn load_bounds(&mut self) -> Task<Message> {
+        let id = self.next_run_id();
+        self.load_bounds_as(id)
+    }
+
+    /// As `load_bounds`, under `id`. A load started with a read (or with the
+    /// panel) shares the read's id: both come from `next_run_id`, and each
+    /// answer is matched only against its own field.
+    fn load_bounds_as(&mut self, id: u64) -> Task<Message> {
         let Some(reading) = &self.reading else {
             return Task::none();
         };
@@ -509,14 +522,11 @@ impl App {
             return Task::none();
         };
         reading.bounds = Load::Loading;
-        let (p, t, query) = (
-            reading.profile.clone(),
-            reading.topic.clone(),
-            reading.topic.clone(),
-        );
+        reading.bounds_request = id;
+        let topic = reading.topic.clone();
         let (task, handle) = Task::perform(
-            async move { cluster.partition_bounds(&query).await },
-            move |r| Message::BoundsLoaded(p, t, r),
+            async move { cluster.partition_bounds(&topic).await },
+            move |r| Message::BoundsLoaded(id, r),
         )
         .abortable();
         self.bounds_task = Some(handle);
@@ -524,28 +534,34 @@ impl App {
     }
 
     /// Stops loading the bounds; they show as not loaded, with «Обновить».
-    /// A late result is dropped: the bounds take one only while loading.
+    /// The load moves to a fresh id, so its late answer is dropped.
     pub(crate) fn cancel_bounds(&mut self) {
-        if let Some(r) = &mut self.reading
-            && r.bounds == Load::Loading
+        if self
+            .reading
+            .as_ref()
+            .is_none_or(|r| r.bounds != Load::Loading)
         {
-            if let Some(handle) = self.bounds_task.take() {
-                handle.abort();
-            }
+            return;
+        }
+        if let Some(handle) = self.bounds_task.take() {
+            handle.abort();
+        }
+        let id = self.next_run_id();
+        if let Some(r) = &mut self.reading {
+            r.bounds_request = id;
             r.bounds = Load::Idle;
         }
     }
 
+    /// Bounds of the load `id`; any other load's answer (an earlier one, a
+    /// cancelled one, another topic's) is dropped.
     pub(crate) fn bounds_loaded(
         &mut self,
-        profile: String,
-        topic: String,
+        id: u64,
         result: Result<Vec<PartitionBounds>, kafka_explorer_core::Error>,
     ) {
-        // A result for a topic that is no longer shown is dropped.
         if let Some(r) = &mut self.reading
-            && r.profile == profile
-            && r.topic == topic
+            && r.bounds_request == id
             && r.bounds == Load::Loading
         {
             self.bounds_task = None;
@@ -633,8 +649,8 @@ impl App {
         if more {
             task
         } else {
-            // «Читать» also refreshes the bounds line.
-            Task::batch([task, snap_table_to_top(), self.load_bounds()])
+            // «Читать» also refreshes the bounds line, under the read's id.
+            Task::batch([task, snap_table_to_top(), self.load_bounds_as(run_id)])
         }
     }
 
@@ -935,11 +951,8 @@ mod tests {
             low: 0,
             high: 5,
         }];
-        let _ = a.update(crate::app::Message::BoundsLoaded(
-            "local".into(),
-            "t".into(),
-            Ok(bounds),
-        ));
+        let id = a.reading.as_ref().unwrap().bounds_request;
+        let _ = a.update(crate::app::Message::BoundsLoaded(id, Ok(bounds)));
         assert!(matches!(a.reading.as_ref().unwrap().bounds, Load::Ready(_)));
         let _ = a.update(crate::app::Message::ReadStart);
         assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Loading);
@@ -948,11 +961,8 @@ mod tests {
             low: 0,
             high: 9,
         }];
-        let _ = a.update(crate::app::Message::BoundsLoaded(
-            "local".into(),
-            "t".into(),
-            Ok(fresh.clone()),
-        ));
+        let id = a.reading.as_ref().unwrap().bounds_request;
+        let _ = a.update(crate::app::Message::BoundsLoaded(id, Ok(fresh.clone())));
         assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Ready(fresh));
     }
 
