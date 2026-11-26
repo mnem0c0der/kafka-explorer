@@ -3,8 +3,7 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, checkbox, column, container, keyed_column, row, rule, scrollable, space, text,
-    text_input,
+    button, checkbox, column, container, row, rule, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Element, Length};
 
@@ -19,22 +18,17 @@ const MAX_LIST_HEIGHT: f32 = 320.0;
 const ROW_TEXT_SIZE: f32 = 13.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let content: Element<'_, Message> = if app.clusters.is_empty() {
+    let profiles: Vec<Element<'_, Message>> = app
+        .clusters
+        .iter()
+        .map(|(name, state)| profile(app, name, state))
+        .collect();
+    let content: Element<'_, Message> = if profiles.is_empty() {
         text(strings::NO_PROFILES).into()
     } else {
-        // Keyed by profile, so a profile's widget state (its lists' scroll
-        // offsets) stays with it when a profile before it is created or
-        // deleted, matching `topics_scroll`/`groups_scroll`. The width is set
-        // explicitly: a `Shrink` column would give the `Fill` header rows
-        // zero width.
-        keyed_column(
-            app.clusters
-                .iter()
-                .map(|(name, state)| (profile_key(name), profile(app, name, state))),
-        )
-        .spacing(12)
-        .width(Length::Fill)
-        .into()
+        // `column` (unlike `Column::from_vec`) adopts the children's `Fill` width;
+        // a `Shrink` column would give the `Fill` header rows zero width.
+        column(profiles).spacing(12).into()
     };
     // `spacing` embeds the scrollbars beside the content instead of over it.
     container(column![
@@ -47,14 +41,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(WIDTH)
     .height(Length::Fill)
     .into()
-}
-
-/// A stable key of the profile `name` for `keyed_column`.
-fn profile_key(name: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    name.hash(&mut hasher);
-    hasher.finish()
 }
 
 fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a, Message> {
@@ -383,125 +369,4 @@ fn schema_status(app: &App) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center)
     .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use iced::advanced::widget::{Tree, tree};
-    use iced::widget::{scrollable, text};
-    use iced::{Element, Theme};
-    use kafka_explorer_core::{Cluster, GroupSummary, TopicSummary};
-
-    use super::view;
-    use crate::app::Message;
-    use crate::app::test_support::{TestApp, app_with, fill_plain_form, plain};
-    use crate::state::{Connection, Load};
-
-    /// Stands in for one list's scroll state: it stays on the tree node it
-    /// was put on, so it shows where that node went after a diff.
-    #[derive(Debug, PartialEq)]
-    struct Marker(&'static str);
-
-    /// Shows `name` as connected and expanded, with both lists loaded.
-    fn show_lists(a: &mut TestApp, name: &str) {
-        let cluster = Cluster::offline(&plain(name)).unwrap();
-        let c = a.clusters.get_mut(name).unwrap();
-        c.connection = Connection::Connected(cluster);
-        c.expanded = true;
-        c.topics = Load::Ready(
-            (0..50)
-                .map(|i| TopicSummary {
-                    name: format!("t{i}"),
-                    partitions: 1,
-                    internal: false,
-                })
-                .collect(),
-        );
-        c.groups = Load::Ready(
-            (0..50)
-                .map(|i| GroupSummary {
-                    name: format!("g{i}"),
-                    state: "Empty".into(),
-                    members: 0,
-                })
-                .collect(),
-        );
-    }
-
-    /// Paths (child indices from the root) to the scrollables of `tree`,
-    /// depth first: the sidebar's own, then each shown profile's topic and
-    /// group lists in order.
-    fn scrollables(tree: &Tree) -> Vec<Vec<usize>> {
-        let probe: Element<'_, Message, Theme, iced::Renderer> = scrollable(text("")).into();
-        let tag = Tree::new(&probe).tag;
-        fn walk(node: &Tree, tag: tree::Tag, path: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
-            if node.tag == tag {
-                found.push(path.clone());
-            }
-            for (i, child) in node.children.iter().enumerate() {
-                path.push(i);
-                walk(child, tag, path, found);
-                path.pop();
-            }
-        }
-        let mut found = Vec::new();
-        walk(tree, tag, &mut Vec::new(), &mut found);
-        found
-    }
-
-    fn node_at<'t>(tree: &'t mut Tree, path: &[usize]) -> &'t mut Tree {
-        path.iter().fold(tree, |node, &i| &mut node.children[i])
-    }
-
-    fn marker(node: &Tree) -> Option<&Marker> {
-        match &node.state {
-            tree::State::Some(state) => state.downcast_ref::<Marker>(),
-            tree::State::None => None,
-        }
-    }
-
-    #[test]
-    fn a_profiles_list_state_follows_it_when_a_profile_before_it_is_deleted() {
-        let mut a = app_with(vec![plain("a"), plain("b")]);
-        show_lists(&mut a, "a");
-        show_lists(&mut a, "b");
-        let mut tree = Tree::new(view(&a));
-        let lists = scrollables(&tree);
-        // The sidebar, a's topics and groups, b's topics and groups.
-        assert_eq!(lists.len(), 5);
-        node_at(&mut tree, &lists[3]).state = tree::State::new(Marker("b-topics"));
-        let _ = a.update(Message::DeleteProfile("a".into()));
-        assert_eq!(a.clusters.keys().collect::<Vec<_>>(), ["b"]);
-        tree.diff(view(&a));
-        let lists = scrollables(&tree);
-        assert_eq!(lists.len(), 3);
-        assert_eq!(
-            marker(node_at(&mut tree, &lists[1])),
-            Some(&Marker("b-topics"))
-        );
-    }
-
-    #[test]
-    fn a_profiles_list_state_follows_it_when_a_profile_is_created_before_it() {
-        let mut a = app_with(vec![plain("b")]);
-        show_lists(&mut a, "b");
-        let mut tree = Tree::new(view(&a));
-        let lists = scrollables(&tree);
-        assert_eq!(lists.len(), 3);
-        node_at(&mut tree, &lists[1]).state = tree::State::new(Marker("b-topics"));
-        let _ = a.update(Message::NewProfile);
-        fill_plain_form(&mut a, "a");
-        let _ = a.update(Message::FormSave);
-        assert_eq!(a.clusters.keys().collect::<Vec<_>>(), ["a", "b"]);
-        show_lists(&mut a, "a");
-        tree.diff(view(&a));
-        let lists = scrollables(&tree);
-        assert_eq!(lists.len(), 5);
-        // a's lists are new; b's keep b's state.
-        assert_eq!(marker(node_at(&mut tree, &lists[1])), None);
-        assert_eq!(
-            marker(node_at(&mut tree, &lists[3])),
-            Some(&Marker("b-topics"))
-        );
-    }
 }
