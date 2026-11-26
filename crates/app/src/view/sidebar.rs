@@ -280,18 +280,24 @@ fn list_row<'a>(
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    button(content)
-        .on_press(on_press)
-        .style(if selected {
-            button::primary
-        } else {
-            button::text
-        })
-        .width(Length::Fill)
-        .height(ROW_HEIGHT)
-        .padding([0, 6])
-        .clip(true)
-        .into()
+    // A button lays its content out at its top: the container centres the
+    // row's line in the row's height.
+    button(
+        container(content)
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+    )
+    .on_press(on_press)
+    .style(if selected {
+        button::primary
+    } else {
+        button::text
+    })
+    .width(Length::Fill)
+    .height(ROW_HEIGHT)
+    .padding([0, 6])
+    .clip(true)
+    .into()
 }
 
 /// The "new profile" button and the schema folders section.

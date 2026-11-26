@@ -496,18 +496,24 @@ fn record_row(r: &Record, selected: bool) -> Element<'_, Message> {
     ]
     .spacing(COL_SPACING)
     .align_y(Alignment::Center);
-    button(content)
-        .on_press(Message::SelectRecord(r.partition, r.offset))
-        .style(if selected {
-            button::primary
-        } else {
-            button::text
-        })
-        .width(Length::Fill)
-        .height(ROW_HEIGHT)
-        .padding([0, 6])
-        .clip(true)
-        .into()
+    // A button lays its content out at its top: the container centres the
+    // row's line in the row's height.
+    button(
+        container(content)
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+    )
+    .on_press(Message::SelectRecord(r.partition, r.offset))
+    .style(if selected {
+        button::primary
+    } else {
+        button::text
+    })
+    .width(Length::Fill)
+    .height(ROW_HEIGHT)
+    .padding([0, 6])
+    .clip(true)
+    .into()
 }
 
 /// A byte count in Б, КиБ or МиБ.
