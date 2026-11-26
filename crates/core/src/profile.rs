@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::text;
 
 /// Ключи librdkafka, которые профиль не вправе переопределять через `extra`.
 /// Пароли среди них: `extra` пишется в файл настроек открытым текстом.
@@ -108,8 +109,8 @@ fn config_err(detail: impl Into<String>) -> Error {
 impl Settings {
     /// `<config dir>/kafka-explorer/settings.toml`.
     pub fn default_path() -> Result<PathBuf> {
-        let dirs = directories::BaseDirs::new()
-            .ok_or_else(|| config_err("не удалось определить каталог настроек"))?;
+        let dirs =
+            directories::BaseDirs::new().ok_or_else(|| config_err(text::SETTINGS_DIR_UNKNOWN))?;
         Ok(dirs
             .config_dir()
             .join("kafka-explorer")
@@ -122,22 +123,17 @@ impl Settings {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
             Err(e) => {
-                return Err(config_err(format!(
-                    "не удалось прочитать {}: {e}",
-                    path.display()
-                )));
+                return Err(config_err(text::settings_read_failed(path, e)));
             }
         };
-        toml::from_str(&text)
-            .map_err(|e| config_err(format!("файл {} повреждён: {e}", path.display())))
+        toml::from_str(&text).map_err(|e| config_err(text::settings_corrupt(path, e)))
     }
 
     /// Запись во временный файл рядом с целевым и переименование.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)
-            .map_err(|e| config_err(format!("не удалось сериализовать настройки: {e}")))?;
-        let io_err =
-            |e: std::io::Error| config_err(format!("не удалось записать {}: {e}", path.display()));
+            .map_err(|e| config_err(text::settings_serialize_failed(e)))?;
+        let io_err = |e: std::io::Error| config_err(text::settings_write_failed(path, e));
         let dir = match path.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
@@ -145,7 +141,7 @@ impl Settings {
         std::fs::create_dir_all(dir).map_err(io_err)?;
         let mut tmp_name = path
             .file_name()
-            .ok_or_else(|| config_err("некорректный путь к файлу настроек"))?
+            .ok_or_else(|| config_err(text::SETTINGS_PATH_INVALID))?
             .to_os_string();
         tmp_name.push(".tmp");
         let tmp = dir.join(tmp_name);
@@ -160,24 +156,22 @@ impl Settings {
 impl Profile {
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
-            return Err(config_err("имя профиля не задано"));
+            return Err(config_err(text::PROFILE_NAME_EMPTY));
         }
         if self.bootstrap_servers.trim().is_empty() {
-            return Err(config_err("адреса брокеров не заданы"));
+            return Err(config_err(text::PROFILE_BROKERS_EMPTY));
         }
         for key in FORBIDDEN_EXTRA {
             if self.extra.contains_key(key) {
-                return Err(config_err(format!(
-                    "параметр {key} нельзя задавать в дополнительных настройках"
-                )));
+                return Err(config_err(text::extra_key_forbidden(key)));
             }
         }
         if self.security.uses_sasl() {
             if self.sasl_mechanism.is_none() {
-                return Err(config_err("не выбран механизм SASL"));
+                return Err(config_err(text::PROFILE_SASL_MECHANISM_MISSING));
             }
             if self.username.as_deref().is_none_or(|u| u.is_empty()) {
-                return Err(config_err("не задано имя пользователя"));
+                return Err(config_err(text::PROFILE_USERNAME_MISSING));
             }
         }
         Ok(())
@@ -199,7 +193,7 @@ impl Profile {
             if let Some(u) = &self.username {
                 c.set("sasl.username", u);
             }
-            let password = password.ok_or_else(|| config_err("не задан пароль"))?;
+            let password = password.ok_or_else(|| config_err(text::PROFILE_PASSWORD_MISSING))?;
             c.set("sasl.password", password);
         }
         if self.security.uses_ssl() {

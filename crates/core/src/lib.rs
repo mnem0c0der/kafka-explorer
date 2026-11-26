@@ -5,6 +5,7 @@ pub mod groups;
 pub mod profile;
 pub mod reader;
 pub mod secrets;
+pub(crate) mod text;
 pub mod window;
 
 pub use cluster::{Cluster, PartitionBounds, TopicSummary};

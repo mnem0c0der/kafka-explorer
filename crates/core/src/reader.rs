@@ -14,6 +14,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::cluster::{Cluster, READER_GROUP, partition_ids, remaining};
 use crate::decode::{Decoded, Decoder, matches_filter};
 use crate::error::{Error, OP_TIMEOUT, Result};
+use crate::text;
 
 /// Ёмкость канала событий: больше этого читатель не держит в памяти.
 const CHANNEL_CAPACITY: usize = 256;
@@ -216,7 +217,7 @@ impl Reader {
             Some(p) if ids.contains(&p) => vec![p],
             Some(p) => {
                 return Err(Error::NotFound {
-                    what: format!("партиция {p} топика {topic}"),
+                    what: text::partition_of_topic(p, topic),
                 });
             }
         };
@@ -224,13 +225,13 @@ impl Reader {
         let deadline = Instant::now() + OP_TIMEOUT;
         let mut bounds = Vec::with_capacity(ids.len());
         for &id in &ids {
-            let left = remaining(deadline, "границы партиций")?;
+            let left = remaining(deadline, text::OP_PARTITION_BOUNDS)?;
             let (low, high) = consumer.fetch_watermarks(topic, id, left)?;
             bounds.push((id, low, high));
         }
         let by_time = match req.start {
             StartAt::Timestamp(ms) if ms > 0 => {
-                let left = remaining(deadline, "поиск смещений по времени")?;
+                let left = remaining(deadline, text::OP_OFFSETS_FOR_TIME)?;
                 Some(offsets_for_time(&consumer, topic, &ids, ms, left)?)
             }
             _ => None,
@@ -323,9 +324,9 @@ impl Reader {
             match self.consumer.poll(POLL_INTERVAL) {
                 None => {
                     if !caught_up && last_message.elapsed() >= OP_TIMEOUT {
-                        let mut detail = format!("нет сообщений {} с", OP_TIMEOUT.as_secs());
+                        let mut detail = text::no_messages_for(OP_TIMEOUT.as_secs());
                         if let Some(e) = &last_error {
-                            detail.push_str(&format!("; последняя ошибка: {e}"));
+                            detail.push_str(&text::last_error_suffix(e));
                         }
                         return Ok(ReadEvent::Error(Error::Timeout { detail }));
                     }

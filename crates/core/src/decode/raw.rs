@@ -11,15 +11,13 @@ use super::Decoded;
 /// Nesting deeper than this is shown as plain bytes.
 const MAX_DEPTH: usize = 32;
 
-const REASON_BAD_WIRE: &str = "Некорректные данные Protobuf";
-
 /// Decodes raw Protobuf wire format into a JSON object keyed by field
 /// number. Never panics on malformed input.
 pub fn decode_raw(bytes: &[u8]) -> Decoded {
     match parse_message(bytes, 0) {
         Some(map) => Decoded::Json(Value::Object(map)),
         None => Decoded::Failed {
-            reason: REASON_BAD_WIRE.to_owned(),
+            reason: crate::text::BAD_PROTOBUF_WIRE.to_owned(),
             raw: bytes.to_vec(),
         },
     }

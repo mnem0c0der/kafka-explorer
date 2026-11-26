@@ -67,7 +67,7 @@ fn header<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
     .spacing(2);
     if let Some(s) = app.group_summary(g) {
         let state = if s.state.is_empty() {
-            "—"
+            strings::NO_VALUE
         } else {
             s.state.as_str()
         };

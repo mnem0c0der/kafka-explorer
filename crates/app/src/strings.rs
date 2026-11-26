@@ -150,3 +150,10 @@ pub const COL_TOPIC: &str = "Топик";
 pub const COL_COMMITTED: &str = "Зафиксировано";
 pub const COL_END: &str = "Конец";
 pub const COL_LAG: &str = "Отставание";
+
+/// A JSON/Protobuf null value and a missing key.
+pub const NULL_VALUE: &str = "null";
+/// Shown where a value is absent or out of range (timestamp, group state).
+pub const NO_VALUE: &str = "—";
+/// Prefix of a preview of a value that failed to decode.
+pub const DECODE_FAILED_MARK: &str = "⚠";

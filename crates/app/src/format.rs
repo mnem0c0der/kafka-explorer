@@ -2,6 +2,8 @@
 
 use chrono::{Local, NaiveDateTime, TimeZone};
 use kafka_explorer_core::Decoded;
+
+use crate::strings;
 use std::fmt::Write as _;
 use std::io;
 
@@ -102,7 +104,7 @@ impl io::Write for Bounded {
 /// One-line preview of a value, at most `max_chars` characters plus a trailing '…' when cut.
 pub fn preview(value: &Decoded, max_chars: usize) -> String {
     match value {
-        Decoded::Null => "null".to_string(),
+        Decoded::Null => strings::NULL_VALUE.to_string(),
         Decoded::Text(s) => collapse_truncate(s.chars(), max_chars, false),
         Decoded::Json(v) => {
             // Compact JSON has no raw whitespace outside strings, and a char is at most 4 bytes,
@@ -131,9 +133,11 @@ pub fn preview(value: &Decoded, max_chars: usize) -> String {
             }
             collapse_truncate(s.chars(), max_chars, take < bytes.len())
         }
-        Decoded::Failed { reason, .. } => {
-            collapse_truncate(format!("⚠ {reason}").chars(), max_chars, false)
-        }
+        Decoded::Failed { reason, .. } => collapse_truncate(
+            format!("{} {reason}", strings::DECODE_FAILED_MARK).chars(),
+            max_chars,
+            false,
+        ),
     }
 }
 
@@ -144,7 +148,7 @@ pub fn preview(value: &Decoded, max_chars: usize) -> String {
 /// later byte is not), any other key as `0x` + hex of its first bytes.
 pub fn key_text_capped(key: Option<&[u8]>, max_chars: usize) -> (String, bool) {
     let Some(bytes) = key else {
-        return ("null".to_string(), false);
+        return (strings::NULL_VALUE.to_string(), false);
     };
     // max_chars + 1 characters fit in this many bytes when the key is text.
     let take = max_chars
@@ -192,7 +196,7 @@ pub fn key_preview(key: Option<&[u8]>, max_chars: usize) -> String {
 /// Full value text for the detail view.
 pub fn detail_text(value: &Decoded) -> String {
     match value {
-        Decoded::Null => "null".to_string(),
+        Decoded::Null => strings::NULL_VALUE.to_string(),
         Decoded::Json(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
         Decoded::Text(s) => s.clone(),
         Decoded::Binary(b) => hex_dump(b),
@@ -256,7 +260,7 @@ pub fn timestamp(ms: Option<i64>) -> String {
     ms.filter(|ms| (0..=MAX_TIMESTAMP_MS).contains(ms))
         .and_then(|ms| Local.timestamp_millis_opt(ms).single())
         .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
-        .unwrap_or_else(|| "—".to_string())
+        .unwrap_or_else(|| strings::NO_VALUE.to_string())
 }
 
 /// Parses local `YYYY-MM-DD HH:MM[:SS]` into epoch milliseconds. For a local time that is

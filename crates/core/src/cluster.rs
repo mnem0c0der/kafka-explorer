@@ -13,6 +13,7 @@ use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 
 use crate::error::{Error, OP_TIMEOUT, Result};
 use crate::profile::Profile;
+use crate::text;
 
 /// Группа, под которой читатель создаёт потребителя. Смещения в неё не пишутся.
 pub(crate) const READER_GROUP: &str = "kafka-explorer-reader";
@@ -65,9 +66,7 @@ struct Inner {
 
 impl Inner {
     fn meta(&self) -> Arc<MetaConsumer> {
-        self.meta
-            .clone()
-            .expect("клиент метаданных уже передан на уничтожение")
+        self.meta.clone().expect(text::METADATA_CLIENT_TAKEN)
     }
 }
 
@@ -94,7 +93,7 @@ pub(crate) fn remaining(deadline: Instant, what: &str) -> Result<std::time::Dura
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         Err(Error::Timeout {
-            detail: format!("{what}: время ожидания {} с истекло", OP_TIMEOUT.as_secs()),
+            detail: text::deadline_expired(what, OP_TIMEOUT.as_secs()),
         })
     } else {
         Ok(left)
@@ -165,7 +164,7 @@ pub(crate) fn partition_ids<C: ConsumerContext>(
     topic: &str,
 ) -> Result<Vec<i32>> {
     let not_found = || Error::NotFound {
-        what: format!("топик {topic}"),
+        what: text::topic_named(topic),
     };
     let md = consumer.fetch_metadata(Some(topic), OP_TIMEOUT)?;
     let t = md
@@ -256,7 +255,7 @@ impl Cluster {
             let deadline = Instant::now() + OP_TIMEOUT;
             ids.into_iter()
                 .map(|partition| {
-                    let left = remaining(deadline, "границы партиций")?;
+                    let left = remaining(deadline, text::OP_PARTITION_BOUNDS)?;
                     let (low, high) = meta.fetch_watermarks(&topic, partition, left)?;
                     Ok(PartitionBounds {
                         partition,

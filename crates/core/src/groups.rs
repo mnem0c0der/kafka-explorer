@@ -10,6 +10,7 @@ use rdkafka::topic_partition_list::Offset;
 
 use crate::cluster::{Cluster, remaining};
 use crate::error::{Error, OP_TIMEOUT, Result};
+use crate::text;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupSummary {
@@ -75,14 +76,14 @@ impl Cluster {
         tokio::task::spawn_blocking(move || {
             // Метаданные и зафиксированные смещения делят один общий срок.
             let deadline = Instant::now() + OP_TIMEOUT;
-            let md = meta.fetch_metadata(None, remaining(deadline, "метаданные")?)?;
+            let md = meta.fetch_metadata(None, remaining(deadline, text::OP_METADATA)?)?;
             let mut tpl = TopicPartitionList::new();
             for t in md.topics() {
                 for p in t.partitions() {
                     tpl.add_partition(t.name(), p.id());
                 }
             }
-            let left = remaining(deadline, "зафиксированные смещения")?;
+            let left = remaining(deadline, text::OP_COMMITTED_OFFSETS)?;
             let committed = consumer.committed_offsets(tpl, left)?;
             let mut rows: Vec<(String, i32, i64)> = Vec::new();
             for e in committed.elements() {
@@ -97,7 +98,7 @@ impl Cluster {
             let deadline = Instant::now() + OP_TIMEOUT;
             rows.into_iter()
                 .map(|(topic, partition, committed)| {
-                    let left = remaining(deadline, "отставание группы")?;
+                    let left = remaining(deadline, text::OP_GROUP_LAG)?;
                     let (_, end) = consumer.fetch_watermarks(&topic, partition, left)?;
                     Ok(PartitionLag {
                         topic,

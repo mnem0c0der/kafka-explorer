@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+use crate::text;
 
 const SERVICE: &str = "kafka-explorer";
 const PROBE_ACCOUNT: &str = "__probe__";
@@ -32,12 +33,12 @@ impl KeyringStore {
 /// раскрыл бы байты пароля).
 fn keyring_error(err: keyring::Error) -> Error {
     let detail = match err {
-        keyring::Error::BadEncoding(_) => "значение в связке ключей не является UTF-8".to_string(),
-        keyring::Error::Ambiguous(_) => "найдено несколько подходящих записей".to_string(),
+        keyring::Error::BadEncoding(_) => text::KEYRING_BAD_ENCODING.to_string(),
+        keyring::Error::Ambiguous(_) => text::KEYRING_AMBIGUOUS.to_string(),
         other => other.to_string(),
     };
     Error::Other {
-        detail: format!("связка ключей: {detail}"),
+        detail: text::keyring_failed(&detail),
     }
 }
 
@@ -108,7 +109,7 @@ fn probe(store: &KeyringStore) -> Result<()> {
     match read? {
         Some(v) if v == "probe" => deleted,
         _ => Err(Error::Other {
-            detail: "связка ключей не вернула записанное значение".into(),
+            detail: text::KEYRING_PROBE_MISMATCH.into(),
         }),
     }
 }

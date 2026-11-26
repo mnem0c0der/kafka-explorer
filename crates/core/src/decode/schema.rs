@@ -7,7 +7,7 @@ use miette::Diagnostic;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, SerializeOptions};
 
 use super::{Decoded, decode_auto, decode_raw};
-use crate::{DecoderChoice, Error, Result};
+use crate::{DecoderChoice, Error, Result, text};
 
 /// All message types known from the user's `.proto` files. Cloning is cheap:
 /// the pool is reference-counted inside `prost-reflect`.
@@ -29,11 +29,7 @@ impl SchemaSet {
         let mut names = Vec::new();
         for dir in dirs {
             if !dir.is_dir() {
-                return Err(schema_error(
-                    None,
-                    None,
-                    format!("Папка не найдена: {}", dir.display()),
-                ));
+                return Err(schema_error(None, None, text::dir_not_found(dir)));
             }
             collect_protos(dir, dir, &mut names)?;
         }
@@ -63,11 +59,7 @@ impl SchemaSet {
         let mut names = Vec::new();
         for dir in dirs {
             if !dir.is_dir() {
-                failures.push(schema_error(
-                    None,
-                    None,
-                    format!("Папка не найдена: {}", dir.display()),
-                ));
+                failures.push(schema_error(None, None, text::dir_not_found(dir)));
                 continue;
             }
             let mut found = Vec::new();
@@ -129,7 +121,7 @@ impl SchemaSet {
                 .get_message_by_name(message_type)
                 .map(Decoder::Protobuf)
                 .ok_or_else(|| Error::NotFound {
-                    what: format!("тип сообщения {message_type}"),
+                    what: text::message_type_named(message_type),
                 }),
         }
     }
@@ -157,7 +149,7 @@ impl Decoder {
 
 fn decode_message(desc: &MessageDescriptor, data: &[u8]) -> Decoded {
     let failed = |cause: &dyn std::fmt::Display| Decoded::Failed {
-        reason: format!("Не удалось декодировать как {}: {cause}", desc.full_name()),
+        reason: text::decode_as_failed(desc.full_name(), cause),
         raw: data.to_vec(),
     };
     let message = match DynamicMessage::decode(desc.clone(), data) {
@@ -181,13 +173,8 @@ fn schema_error(file: Option<PathBuf>, line: Option<u32>, detail: String) -> Err
 /// Collects `*.proto` paths under `dir` as names relative to `root`
 /// (with `/` separators), which is how protox names files.
 fn collect_protos(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
-    let io_err = |e: std::io::Error| {
-        schema_error(
-            Some(dir.to_owned()),
-            None,
-            format!("Не удалось прочитать папку: {e}"),
-        )
-    };
+    let io_err =
+        |e: std::io::Error| schema_error(Some(dir.to_owned()), None, text::dir_read_failed(e));
     for entry in std::fs::read_dir(dir).map_err(io_err)? {
         let path = entry.map_err(io_err)?.path();
         if path.is_dir() {
