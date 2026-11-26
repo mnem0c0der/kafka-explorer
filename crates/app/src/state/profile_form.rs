@@ -245,7 +245,17 @@ impl App {
         if let Some(handle) = self.form_test.take() {
             handle.abort();
         }
+        self.drop_form_lookup();
         self.form = None;
+    }
+
+    /// The form's check no longer wants its stored-password read: one still
+    /// queued is skipped, so it neither asks the keychain nor holds up the
+    /// operations behind it.
+    fn drop_form_lookup(&mut self) {
+        if let Some(id) = self.form_test_lookup.take() {
+            self.secret_queue.cancel(id);
+        }
     }
 
     /// Applies `change` to the open form; a check it made stale is aborted.
@@ -258,6 +268,7 @@ impl App {
             && let Some(handle) = self.form_test.take()
         {
             handle.abort();
+            self.drop_form_lookup();
         }
     }
 
@@ -281,7 +292,13 @@ impl App {
             .clone()
             .filter(|_| form.uses_sasl() && typed.is_none());
         form.test = Load::Loading;
-        let lookup = stored.map(|name| self.password_lookup(name));
+        // A read queued by an earlier check is not wanted any more.
+        self.drop_form_lookup();
+        let lookup = stored.map(|name| {
+            let (id, lookup) = self.password_lookup(name);
+            self.form_test_lookup = Some(id);
+            lookup
+        });
         let id = self.next_run_id();
         self.form_test_id = id;
         let (task, handle) = Task::perform(
@@ -312,6 +329,7 @@ impl App {
         if let Some(handle) = self.form_test.take() {
             handle.abort();
         }
+        self.drop_form_lookup();
         self.form_test_id = self.next_run_id();
         if let Some(form) = &mut self.form {
             form.test = Load::Idle;

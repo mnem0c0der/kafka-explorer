@@ -55,6 +55,9 @@ pub struct App {
     pub(crate) form_test: Option<Handle>,
     /// Id of the connection check whose result is awaited; any other is stale.
     pub(crate) form_test_id: u64,
+    /// The queued read of the stored password for that check, while it may
+    /// still be waiting in the store's queue: cancelled with the check.
+    pub(crate) form_test_lookup: Option<u64>,
     /// The reading panel of the selected topic.
     pub reading: Option<Reading>,
     /// The consumer group screen; never open together with `reading`.
@@ -325,6 +328,7 @@ impl App {
             secret_queue: SecretQueue::default(),
             form_test: None,
             form_test_id: 0,
+            form_test_lookup: None,
             reading: None,
             group_view: None,
             lag_handle: None,
@@ -473,6 +477,10 @@ impl App {
             }
             Message::FormTest => self.form_test(),
             Message::FormTested(id, result) => {
+                if id == self.form_test_id {
+                    // Its read has finished: nothing left to cancel.
+                    self.form_test_lookup = None;
+                }
                 if let Some(form) = &mut self.form
                     && form.test == Load::Loading
                     && id == self.form_test_id
@@ -979,6 +987,46 @@ pub mod test_support {
         }
     }
 
+    /// A `MemoryStore` that records the profiles its `get` was called for:
+    /// which reads really ran.
+    #[derive(Default)]
+    pub struct RecordingGets {
+        inner: MemoryStore,
+        reads: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingGets {
+        /// The store with these `(profile, password)` pairs already stored.
+        pub fn with(stored: &[(&str, &str)]) -> Self {
+            let s = Self::default();
+            for (profile, password) in stored {
+                s.inner.set(profile, password).unwrap();
+            }
+            s
+        }
+
+        /// The profiles read so far, in order.
+        pub fn reads(&self) -> Vec<String> {
+            self.reads.lock().unwrap().clone()
+        }
+    }
+
+    impl SecretStore for RecordingGets {
+        fn get(&self, profile: &str) -> kafka_explorer_core::Result<Option<String>> {
+            self.reads.lock().unwrap().push(profile.to_string());
+            self.inner.get(profile)
+        }
+        fn set(&self, profile: &str, password: &str) -> kafka_explorer_core::Result<()> {
+            self.inner.set(profile, password)
+        }
+        fn delete(&self, profile: &str) -> kafka_explorer_core::Result<()> {
+            self.inner.delete(profile)
+        }
+        fn persistent(&self) -> bool {
+            false
+        }
+    }
+
     /// A record at `partition`/`offset` with a JSON-shaped value.
     pub fn json_rec(partition: i32, offset: i64, value: serde_json::Value) -> Record {
         Record {
@@ -1048,9 +1096,9 @@ mod tests {
     };
 
     use super::test_support::{
-        FailingDelete, FailingGet, FailingSet, app_with, app_with_store, attempt, connected_app,
-        deliver, fill_plain_form, json_rec, plain, reading_app_with, reading_app_with_window, rec,
-        sasl, save_new_sasl_profile, settle, text_rec,
+        FailingDelete, FailingGet, FailingSet, RecordingGets, TestApp, app_with, app_with_store,
+        attempt, connected_app, deliver, fill_plain_form, json_rec, plain, reading_app_with,
+        reading_app_with_window, rec, sasl, save_new_sasl_profile, settle, text_rec,
     };
     use super::{App, Message};
     use crate::state::secrets::{SecretOp, SecretOutcome};
@@ -1895,6 +1943,83 @@ mod tests {
         let current = a.form_test_id;
         let _ = a.update(Message::FormTested(current, Ok(())));
         assert_eq!(a.form.as_ref().unwrap().test, Load::Ready(()));
+    }
+
+    /// Starts the form's check on the saved SASL profile "stage" with the
+    /// password field empty (so the check reads the stored password), ends
+    /// it with `end`, then connects "other", whose read is queued behind the
+    /// check's. Returns the profiles the store was really asked for.
+    fn form_check_read_after(end: impl FnOnce(&mut TestApp)) -> (TestApp, Vec<String>) {
+        let store = Arc::new(RecordingGets::with(&[("stage", "pw"), ("other", "pw2")]));
+        let mut a = app_with_store(vec![sasl("stage"), sasl("other")], store.clone());
+        let _ = a.update(Message::EditProfile("stage".into()));
+        let _ = a.update(Message::FormTest);
+        assert_eq!(a.form.as_ref().unwrap().test, Load::Loading);
+        end(&mut a);
+        let _ = a.update(Message::Connect("other".into()));
+        settle(&mut a);
+        // The read queued behind the check's still ran: "other" found its
+        // password and goes on connecting.
+        assert!(matches!(
+            a.clusters["other"].connection,
+            Connection::Connecting
+        ));
+        (a, store.reads())
+    }
+
+    #[test]
+    fn cancelled_form_check_does_not_read_the_stored_password() {
+        let (a, reads) = form_check_read_after(|a| {
+            let _ = a.update(Message::FormTestCancel);
+        });
+        assert_eq!(reads, ["other"]);
+        assert_eq!(a.form.as_ref().unwrap().test, Load::Idle);
+    }
+
+    #[test]
+    fn closing_the_form_drops_its_checks_password_read() {
+        let (a, reads) = form_check_read_after(|a| {
+            let _ = a.update(Message::FormCancel);
+        });
+        assert_eq!(reads, ["other"]);
+        assert!(a.form.is_none());
+    }
+
+    #[test]
+    fn editing_a_field_drops_the_checks_password_read() {
+        let (a, reads) = form_check_read_after(|a| {
+            let _ = a.update(Message::FormChanged(FormField::Username("v".into())));
+        });
+        assert_eq!(reads, ["other"]);
+        assert_eq!(a.form.as_ref().unwrap().test, Load::Idle);
+    }
+
+    #[test]
+    fn repeated_form_check_reads_the_stored_password_once() {
+        let (_, reads) = form_check_read_after(|a| {
+            let _ = a.update(Message::FormTestCancel);
+            let _ = a.update(Message::FormTest);
+        });
+        assert_eq!(reads, ["stage", "other"]);
+        let (_, reads) = form_check_read_after(|a| {
+            let _ = a.update(Message::FormTest);
+        });
+        assert_eq!(reads, ["stage", "other"]);
+    }
+
+    #[test]
+    fn finished_form_check_forgets_its_read_without_cancelling_it() {
+        let store = Arc::new(RecordingGets::with(&[("stage", "pw")]));
+        let mut a = app_with_store(vec![sasl("stage")], store.clone());
+        let _ = a.update(Message::EditProfile("stage".into()));
+        let _ = a.update(Message::FormTest);
+        settle(&mut a);
+        assert_eq!(store.reads(), ["stage"]);
+        let id = a.form_test_id;
+        let _ = a.update(Message::FormTested(id, Ok(())));
+        assert_eq!(a.form_test_lookup, None);
+        // Nothing was marked cancelled for the finished read.
+        assert!(a.secret_queue.cancelled.is_empty());
     }
 
     #[test]

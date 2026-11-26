@@ -259,22 +259,24 @@ impl App {
     }
 
     /// A future reading `profile`'s stored password through the queue, for a
-    /// task that runs outside `update` (the form's connection check). A store
-    /// that cannot be read gives `None`.
+    /// task that runs outside `update` (the form's connection check), with
+    /// the id it was queued under: `cancel` with it skips a read that has not
+    /// started. A store that cannot be read gives `None`.
     pub(crate) fn password_lookup(
         &mut self,
         profile: String,
-    ) -> impl Future<Output = Option<String>> + Send + 'static {
+    ) -> (u64, impl Future<Output = Option<String>> + Send + use<>) {
         let id = self.next_run_id();
         let answer = self
             .secret_queue
             .submit(&self.secrets, id, SecretOp::Get { profile });
-        async move {
+        let lookup = async move {
             match answer.await {
                 Ok(SecretOutcome::Fetched(password)) => password,
                 _ => None,
             }
-        }
+        };
+        (id, lookup)
     }
 
     /// Whether stored passwords survive a restart (no system call: the store
@@ -313,6 +315,12 @@ impl Cancelled {
 
     fn add(&self, id: u64) {
         self.set().insert(id);
+    }
+
+    /// Whether no cancelled id is waiting to be skipped.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.set().is_empty()
     }
 
     /// Whether `id` was cancelled, forgetting it.
