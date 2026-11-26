@@ -2,12 +2,13 @@
 //! Модуль только читает: ни фиксации смещений, ни подписок, ни продюсера.
 
 use std::fmt;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rdkafka::ClientConfig;
-use rdkafka::config::FromClientConfig;
-use rdkafka::consumer::{BaseConsumer, Consumer};
+use rdkafka::client::ClientContext;
+use rdkafka::config::{FromClientConfig, FromClientConfigAndContext};
+use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 
 use crate::error::{Error, OP_TIMEOUT, Result};
@@ -30,15 +31,40 @@ pub struct PartitionBounds {
     pub high: i64,
 }
 
+/// Запоминает глобальную ошибку входа. Брокер отвергает неверный пароль
+/// закрытием соединения, поэтому `fetch_metadata` видит лишь
+/// `BrokerTransportFailure`; настоящая причина приходит только в `error`.
+#[derive(Clone, Default)]
+pub(crate) struct AuthWatch {
+    rejected: Arc<Mutex<Option<String>>>,
+}
+
+impl ClientContext for AuthWatch {
+    fn error(&self, error: KafkaError, reason: &str) {
+        if matches!(
+            error.rdkafka_error_code(),
+            Some(RDKafkaErrorCode::Authentication | RDKafkaErrorCode::SaslAuthenticationFailed)
+        ) && let Ok(mut slot) = self.rejected.lock()
+        {
+            *slot = Some(format!("{error}: {reason}"));
+        }
+    }
+}
+
+impl ConsumerContext for AuthWatch {}
+
+/// Клиент метаданных: обычный потребитель с учётом отказа во входе.
+pub(crate) type MetaConsumer = BaseConsumer<AuthWatch>;
+
 struct Inner {
     /// Содержит пароль: наружу не отдаётся и в `Debug` не попадает.
     config: ClientConfig,
     /// `None` только внутри `Drop`.
-    meta: Option<Arc<BaseConsumer>>,
+    meta: Option<Arc<MetaConsumer>>,
 }
 
 impl Inner {
-    fn meta(&self) -> Arc<BaseConsumer> {
+    fn meta(&self) -> Arc<MetaConsumer> {
         self.meta
             .clone()
             .expect("клиент метаданных уже передан на уничтожение")
@@ -98,7 +124,10 @@ fn build(config: &ClientConfig) -> Result<BaseConsumer> {
 }
 
 /// Номера партиций топика по возрастанию; неизвестный топик — `NotFound`.
-pub(crate) fn partition_ids(consumer: &BaseConsumer, topic: &str) -> Result<Vec<i32>> {
+pub(crate) fn partition_ids<C: ConsumerContext>(
+    consumer: &BaseConsumer<C>,
+    topic: &str,
+) -> Result<Vec<i32>> {
     let not_found = || Error::NotFound {
         what: format!("топик {topic}"),
     };
@@ -125,11 +154,29 @@ impl Cluster {
         let mut config = profile.client_config(password)?;
         // Запрос метаданных не должен создавать топики в кластере.
         config.set("allow.auto.create.topics", "false");
-        let meta = Arc::new(build(&config)?);
+        let watch = AuthWatch::default();
+        let meta = Arc::new(MetaConsumer::from_config_and_context(
+            &config,
+            watch.clone(),
+        )?);
         let probe = meta.clone();
-        tokio::task::spawn_blocking(move || probe.fetch_metadata(None, OP_TIMEOUT).map(|_| ()))
-            .await
-            .map_err(join_err)??;
+        let probed = tokio::task::spawn_blocking(move || {
+            let r = probe.fetch_metadata(None, OP_TIMEOUT).map(|_| ());
+            if r.is_err() {
+                // Колбэк ошибки вызывается из `poll`, а не из `fetch_metadata`.
+                let _ = probe.poll(Duration::from_millis(100));
+            }
+            r
+        })
+        .await
+        .map_err(join_err)?;
+        if let Err(e) = probed {
+            let rejected = watch.rejected.lock().ok().and_then(|s| s.clone());
+            return Err(match rejected {
+                Some(detail) => Error::Auth { detail },
+                None => e.into(),
+            });
+        }
         Ok(Cluster {
             inner: Arc::new(Inner {
                 config,
@@ -183,7 +230,7 @@ impl Cluster {
     }
 
     /// Клиент метаданных: на нём выполняются запросы списка групп.
-    pub(crate) fn meta(&self) -> Arc<BaseConsumer> {
+    pub(crate) fn meta(&self) -> Arc<MetaConsumer> {
         self.inner.meta()
     }
 
@@ -204,7 +251,9 @@ impl Cluster {
 
 #[cfg(test)]
 mod tests {
-    use super::destroy_off_thread;
+    use super::{AuthWatch, destroy_off_thread};
+    use rdkafka::client::ClientContext;
+    use rdkafka::error::{KafkaError, RDKafkaErrorCode};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -227,5 +276,24 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("значение не уничтожено");
         assert_ne!(id, std::thread::current().id());
+    }
+
+    #[test]
+    fn auth_watch_records_only_login_rejections() {
+        let w = AuthWatch::default();
+        w.error(KafkaError::Global(RDKafkaErrorCode::AllBrokersDown), "down");
+        assert!(w.rejected.lock().unwrap().is_none());
+        w.error(
+            KafkaError::Global(RDKafkaErrorCode::Authentication),
+            "bad login",
+        );
+        assert!(
+            w.rejected
+                .lock()
+                .unwrap()
+                .as_deref()
+                .unwrap()
+                .contains("bad login")
+        );
     }
 }
