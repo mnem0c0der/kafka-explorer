@@ -87,6 +87,9 @@ pub struct Reading {
     pub tab: DetailTab,
     pub status: ReadStatus,
     pub next: Option<Vec<(i32, i64)>>,
+    /// The first page's request of the current read: «Ещё» continues it,
+    /// whatever the form fields say now.
+    pub active: Option<ReadRequest>,
     pub scanned: u64,
     pub matched: u64,
     pub evicted: u64,
@@ -121,6 +124,7 @@ impl Reading {
             tab: DetailTab::Value,
             status: ReadStatus::Idle,
             next: None,
+            active: None,
             scanned: 0,
             matched: 0,
             evicted: 0,
@@ -179,13 +183,17 @@ impl Reading {
         if !self.can_more() {
             return None;
         }
-        let mut req = self.request().ok()?;
+        let mut req = self.active.clone()?;
         req.start = StartAt::Positions(self.next.clone()?);
         Some(req)
     }
 
     pub fn can_more(&self) -> bool {
-        self.status == ReadStatus::PageEnd && self.start != StartChoice::LastN
+        self.status == ReadStatus::PageEnd
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|q| !matches!(q.start, StartAt::LastN(_)))
     }
 
     /// Takes one event of run `run_id`; events of a superseded run are ignored.
@@ -260,6 +268,7 @@ impl Reading {
         self.window.clear();
         self.selected = None;
         self.next = None;
+        self.active = None;
         (self.scanned, self.matched, self.evicted) = (0, 0, 0);
         self.page_base = (0, 0);
         self.scroll_y = 0.0;
@@ -556,6 +565,7 @@ impl App {
             reading.page_base = (reading.scanned, reading.matched);
         } else {
             reading.reset_results();
+            reading.active = Some(request.clone());
         }
         // Fields, not `next_run_id`: `reading` still borrows `self.reading`.
         self.run_counter += 1;
@@ -581,6 +591,7 @@ impl App {
         self.abort_read();
         if let Some(r) = &mut self.reading {
             r.status = ReadStatus::Idle;
+            r.active = None;
         }
     }
 
@@ -730,6 +741,8 @@ mod tests {
         // The brief's test uses the default start (LastN), which contradicts
         // `last_n_mode_never_offers_more`; paging is a property of the other modes.
         x.start = StartChoice::Beginning;
+        // «Ещё» continues the started read: `read_start` stores its request.
+        x.active = Some(x.request().unwrap());
         x.status = ReadStatus::Running;
         x.run_id = 1;
         x.apply(1, ReadEvent::Record(rec(0, 5)));
@@ -859,6 +872,7 @@ mod tests {
         let mut x = r();
         x.status = ReadStatus::Running;
         x.run_id = 1; // start = LastN по умолчанию
+        x.active = Some(x.request().unwrap());
         x.apply(
             1,
             ReadEvent::PageEnd {
@@ -868,6 +882,43 @@ mod tests {
             },
         );
         assert!(!x.can_more());
+    }
+
+    #[test]
+    fn more_keeps_the_started_request_when_fields_change() {
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(crate::app::Message::SelectTopic("local".into(), "t".into()));
+        for field in [
+            ReadField::Start(StartChoice::Beginning),
+            ReadField::Filter("paid".into()),
+            ReadField::Partition(Some(1)),
+        ] {
+            let _ = a.update(crate::app::Message::ReadField(field));
+        }
+        let _ = a.update(crate::app::Message::ReadStart);
+        let id = a.reading.as_ref().unwrap().run_id;
+        let page_end = ReadEvent::PageEnd {
+            next: vec![(1, 500)],
+            scanned: 600,
+            matched: 500,
+        };
+        let _ = a.update(crate::app::Message::ReadEvents(id, vec![page_end]));
+        for field in [
+            ReadField::Filter("other".into()),
+            ReadField::Partition(None),
+            ReadField::Start(StartChoice::Offset),
+            ReadField::Offset("not a number".into()),
+            ReadField::Follow(true),
+        ] {
+            let _ = a.update(crate::app::Message::ReadField(field));
+        }
+        let x = a.reading.as_ref().unwrap();
+        assert!(x.can_more());
+        let q = x.more_request().expect("«Ещё» по начатому запросу");
+        assert_eq!(q.filter.as_deref(), Some("paid"));
+        assert_eq!(q.partitions, Partitions::One(1));
+        assert!(!q.follow);
+        assert_eq!(q.start, StartAt::Positions(vec![(1, 500)]));
     }
 
     #[test]
