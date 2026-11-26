@@ -13,7 +13,6 @@ use crate::error::{Error, OP_TIMEOUT, Result};
 use crate::profile::Profile;
 
 /// Группа, под которой читатель создаёт потребителя. Смещения в неё не пишутся.
-#[allow(dead_code)] // используется читателем (задача 8)
 pub(crate) const READER_GROUP: &str = "kafka-explorer-reader";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +57,28 @@ fn build(config: &ClientConfig) -> Result<BaseConsumer> {
     Ok(BaseConsumer::from_config(config)?)
 }
 
+/// Номера партиций топика по возрастанию; неизвестный топик — `NotFound`.
+pub(crate) fn partition_ids(consumer: &BaseConsumer, topic: &str) -> Result<Vec<i32>> {
+    let not_found = || Error::NotFound {
+        what: format!("топик {topic}"),
+    };
+    let md = consumer.fetch_metadata(Some(topic), OP_TIMEOUT)?;
+    let t = md
+        .topics()
+        .iter()
+        .find(|t| t.name() == topic)
+        .ok_or_else(not_found)?;
+    if let Some(code) = t.error() {
+        return Err(match RDKafkaErrorCode::from(code) {
+            RDKafkaErrorCode::UnknownTopicOrPartition => not_found(),
+            c => Error::from(KafkaError::MetadataFetch(c)),
+        });
+    }
+    let mut ids: Vec<i32> = t.partitions().iter().map(|p| p.id()).collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
 impl Cluster {
     /// Создаёт клиента и запрашивает метаданные кластера: это и есть проверка связи.
     pub async fn connect(profile: &Profile, password: Option<&str>) -> Result<Cluster> {
@@ -99,24 +120,8 @@ impl Cluster {
         let meta = self.inner.meta.clone();
         let topic = topic.to_string();
         tokio::task::spawn_blocking(move || {
-            let not_found = || Error::NotFound {
-                what: format!("топик {topic}"),
-            };
-            let md = meta.fetch_metadata(Some(&topic), OP_TIMEOUT)?;
-            let t = md
-                .topics()
-                .iter()
-                .find(|t| t.name() == topic)
-                .ok_or_else(not_found)?;
-            if let Some(code) = t.error() {
-                return Err(match RDKafkaErrorCode::from(code) {
-                    RDKafkaErrorCode::UnknownTopicOrPartition => not_found(),
-                    c => Error::from(KafkaError::MetadataFetch(c)),
-                });
-            }
-            let mut ids: Vec<i32> = t.partitions().iter().map(|p| p.id()).collect();
-            ids.sort_unstable();
-            ids.into_iter()
+            partition_ids(&meta, &topic)?
+                .into_iter()
                 .map(|partition| {
                     let (low, high) = meta.fetch_watermarks(&topic, partition, OP_TIMEOUT)?;
                     Ok(PartitionBounds {
@@ -132,7 +137,6 @@ impl Cluster {
     }
 
     /// Новый потребитель: конфигурация профиля, затем `group.id`, затем переопределения.
-    #[allow(dead_code)] // используется читателем и потребителями групп (задачи 8 и 10)
     pub(crate) fn consumer(
         &self,
         group_id: &str,

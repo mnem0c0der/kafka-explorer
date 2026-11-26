@@ -6,13 +6,14 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kafka_explorer_core::{Cluster, Profile, Security};
+use kafka_explorer_core::{Cluster, Profile, ReadEvent, Record, Security};
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer};
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use rdkafka::{Offset, TopicPartitionList};
+use tokio_stream::{Stream, StreamExt};
 
 pub fn bootstrap() -> String {
     std::env::var("KAFKA_BOOTSTRAP").unwrap_or_else(|_| "localhost:9092".to_string())
@@ -138,4 +139,44 @@ pub fn commit(group: &str, topic: &str, offsets: &[(i32, i64)]) {
             .unwrap();
     }
     consumer.commit(&tpl, CommitMode::Sync).expect("commit");
+}
+
+/// Следующее событие потока; паникует, если его нет дольше 10 с.
+pub async fn next<S: Stream<Item = ReadEvent> + Unpin>(stream: &mut S) -> Option<ReadEvent> {
+    tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("нет события дольше 10 с")
+}
+
+/// События до `PageEnd`, `Finished` или `Error` включительно (или до конца потока);
+/// общий таймаут 20 с.
+pub async fn collect<S: Stream<Item = ReadEvent> + Unpin>(mut stream: S) -> Vec<ReadEvent> {
+    let run = async {
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            let last = matches!(
+                ev,
+                ReadEvent::PageEnd { .. } | ReadEvent::Finished { .. } | ReadEvent::Error(_)
+            );
+            events.push(ev);
+            if last {
+                break;
+            }
+        }
+        events
+    };
+    tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("чтение не завершилось за 20 с")
+}
+
+/// Записи среди событий, по порядку.
+pub fn records(events: &[ReadEvent]) -> Vec<&Record> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ReadEvent::Record(r) => Some(r),
+            _ => None,
+        })
+        .collect()
 }
