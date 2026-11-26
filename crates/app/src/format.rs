@@ -166,6 +166,57 @@ pub fn detail_text(value: &Decoded) -> String {
     }
 }
 
+/// `detail_text` cut to at most `max_bytes` bytes at a character boundary,
+/// and whether it was cut. Only about `max_bytes` of output is produced, so a
+/// multi-megabyte value costs no more than a small one.
+pub fn detail_text_capped(value: &Decoded, max_bytes: usize) -> (String, bool) {
+    // A hex-dump line (77 bytes and a newline) shows 16 input bytes.
+    let dump_prefix = |bytes: &[u8]| {
+        let take = (max_bytes / 78 + 1).saturating_mul(16).min(bytes.len());
+        (hex_dump(&bytes[..take]), take < bytes.len())
+    };
+    let (text, more) = match value {
+        Decoded::Null | Decoded::Text(_) => (detail_text(value), false),
+        Decoded::Json(v) => {
+            let mut w = Bounded {
+                buf: Vec::new(),
+                limit: max_bytes.saturating_add(4),
+                overflow: false,
+            };
+            let _ = serde_json::to_writer_pretty(&mut w, v);
+            let valid = match String::from_utf8(w.buf) {
+                Ok(s) => s,
+                Err(e) => {
+                    let end = e.utf8_error().valid_up_to();
+                    let mut bytes = e.into_bytes();
+                    bytes.truncate(end);
+                    String::from_utf8(bytes).unwrap_or_default()
+                }
+            };
+            (valid, w.overflow)
+        }
+        Decoded::Binary(bytes) => dump_prefix(bytes),
+        Decoded::Failed { reason, raw } => {
+            let (dump, more) = dump_prefix(raw);
+            (format!("{reason}\n\n{dump}"), more)
+        }
+    };
+    cut_at(text, max_bytes, more)
+}
+
+/// Truncates `text` to at most `max_bytes` bytes without splitting a character.
+fn cut_at(mut text: String, max_bytes: usize, more: bool) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text, more);
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    (text, true)
+}
+
 /// Local time `YYYY-MM-DD HH:MM:SS.mmm`; `None`, negative or out-of-range values give "—".
 pub fn timestamp(ms: Option<i64>) -> String {
     ms.filter(|ms| (0..=MAX_TIMESTAMP_MS).contains(ms))
@@ -275,6 +326,31 @@ mod tests {
             raw: vec![65],
         });
         assert_eq!(d, format!("bad\n\n{}", hex_dump(&[65])));
+    }
+    #[test]
+    fn capped_detail_is_bounded_and_flags_truncation() {
+        let small = Decoded::Json(serde_json::json!({"a": 1}));
+        assert_eq!(
+            detail_text_capped(&small, 1024),
+            (detail_text(&small), false)
+        );
+        let big: Vec<i64> = (0..2_000_000).collect();
+        let (t, cut) = detail_text_capped(&Decoded::Json(serde_json::json!({ "k": big })), 1000);
+        assert!(cut && t.len() <= 1000 && t.starts_with("{\n  \"k\": ["), "{t}");
+        let (t, cut) = detail_text_capped(&Decoded::Binary(vec![0xab; 5_000_000]), 1000);
+        assert!(cut && t.len() <= 1000 && t.starts_with("00000000  ab ab"));
+        let (t, cut) = detail_text_capped(&Decoded::Binary(vec![1, 2]), 1000);
+        assert_eq!((t, cut), (hex_dump(&[1, 2]), false));
+        let (t, cut) = detail_text_capped(&Decoded::Text("привет".into()), 5);
+        assert_eq!((t.as_str(), cut), ("пр", true));
+        let (t, cut) = detail_text_capped(
+            &Decoded::Failed {
+                reason: "bad".into(),
+                raw: vec![0; 100_000],
+            },
+            500,
+        );
+        assert!(cut && t.starts_with("bad\n\n00000000") && t.len() <= 500);
     }
     #[test]
     fn json_keeps_source_key_order() {

@@ -1,8 +1,6 @@
 mod app;
 #[cfg(debug_assertions)]
 mod dev;
-// Every helper here serves the reading panel (Task 15); remove once it uses them.
-#[allow(dead_code)]
 mod format;
 mod state;
 mod strings;

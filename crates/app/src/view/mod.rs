@@ -1,5 +1,8 @@
 //! Drawing code. State lives in `crate::state` and `crate::app`.
 
+pub mod detail;
+mod json_highlight;
+pub mod messages;
 pub mod profile_form;
 pub mod sidebar;
 

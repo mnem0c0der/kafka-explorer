@@ -70,3 +70,68 @@ pub const RELOAD_SCHEMAS: &str = "Перечитать схемы";
 pub const REMOVE: &str = "×";
 /// Followed by the number of message types, e.g. "найдено типов: 2".
 pub const TYPES_FOUND: &str = "найдено типов:";
+
+pub const START_BEGINNING: &str = "С начала";
+pub const START_LAST_N: &str = "Последние N";
+pub const START_OFFSET: &str = "Со смещения";
+pub const START_TIMESTAMP: &str = "С момента времени";
+pub const LAST_N_HINT: &str = "сколько";
+pub const OFFSET_HINT: &str = "смещение";
+/// Placeholder of the time field: the format `format::parse_timestamp` reads, local time.
+pub const TIMESTAMP_HINT: &str = "ГГГГ-ММ-ДД ЧЧ:ММ[:СС]";
+pub const PARTITION: &str = "Партиция";
+pub const PARTITION_ALL: &str = "Все";
+pub const FILTER_HINT: &str = "Фильтр: подстрока ключа или значения";
+pub const FOLLOW: &str = "Следить";
+pub const DECODER: &str = "Декодер";
+pub const DECODER_AUTO: &str = "Авто";
+pub const DECODER_RAW: &str = "Protobuf без схемы";
+pub const DECODER_SEARCH: &str = "Поиск типа";
+pub const READ: &str = "Читать";
+pub const MORE: &str = "Ещё";
+pub const STOP: &str = "Стоп";
+
+pub const LAST_N_INVALID: &str = "«Последние N»: нужно целое число больше нуля";
+pub const OFFSET_NEEDS_PARTITION: &str = "Чтобы читать со смещения, выберите партицию";
+pub const OFFSET_INVALID: &str = "Смещение: нужно целое неотрицательное число";
+pub const TIMESTAMP_INVALID: &str =
+    "Время: ожидается ГГГГ-ММ-ДД ЧЧ:ММ или ГГГГ-ММ-ДД ЧЧ:ММ:СС (местное время)";
+pub const NOT_CONNECTED: &str = "Профиль не подключён";
+
+pub const STATUS_IDLE: &str = "Не читается";
+pub const STATUS_RUNNING: &str = "Чтение…";
+pub const STATUS_PAGE_END: &str = "Страница прочитана";
+pub const STATUS_FOLLOWING: &str = "Слежение за новыми сообщениями";
+pub const STATUS_FINISHED: &str = "Прочитано до конца";
+pub const STATUS_FAILED: &str = "Ошибка чтения";
+/// Followed by counts, e.g. "просмотрено 9 / найдено 1".
+pub const SCANNED: &str = "просмотрено";
+pub const MATCHED: &str = "найдено";
+pub const ROWS_IN_WINDOW: &str = "строк в окне:";
+pub const EVICTED: &str = "вытеснено";
+/// Prefix of the partition-bounds line, e.g. "Партиции: 0: 0…333".
+pub const BOUNDS: &str = "Партиции:";
+
+pub const COL_PARTITION: &str = "Парт.";
+pub const COL_OFFSET: &str = "Смещение";
+pub const COL_TIME: &str = "Время";
+pub const COL_KEY: &str = "Ключ";
+pub const COL_VALUE: &str = "Значение";
+pub const COL_SIZE: &str = "Размер";
+pub const NO_MESSAGES: &str = "Сообщений нет";
+pub const PRESS_READ: &str = "Нажмите «Читать»";
+/// Size units of the table's size column.
+pub const BYTES: &str = "Б";
+pub const KIB: &str = "КиБ";
+pub const MIB: &str = "МиБ";
+
+pub const TAB_VALUE: &str = "Значение";
+pub const TAB_KEY: &str = "Ключ";
+pub const TAB_HEADERS: &str = "Заголовки";
+pub const HEADER_NAME: &str = "Имя";
+pub const HEADER_VALUE: &str = "Значение";
+pub const NO_HEADERS: &str = "Заголовков нет";
+pub const NO_RECORD_SELECTED: &str = "Выберите сообщение в таблице";
+/// Shown above a value cut at `state::reading::DETAIL_MAX_BYTES`.
+pub const DETAIL_TRUNCATED: &str =
+    "Показаны первые 64 КиБ: значение длиннее и обрезано только здесь, в окне просмотра.";

@@ -1,0 +1,409 @@
+//! Right pane for a selected topic: the reading controls, the status line,
+//! the virtualised message table and, below a draggable split, the detail view.
+
+use std::fmt;
+
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Id, button, checkbox, column, combo_box, container, pane_grid, pick_list, responsive, row,
+    scrollable, space, text, text_input,
+};
+use iced::{Alignment, Element, Length};
+use kafka_explorer_core::Record;
+
+use crate::app::{App, Message};
+use crate::state::reading::DecoderOption;
+use crate::state::{Load, Pane, ReadField, ReadStatus, Reading, StartChoice};
+use crate::virtual_list::{ROW_HEIGHT, visible_range};
+use crate::{format, strings, view};
+
+/// The message table's scrollable, snapped to the top when a new read starts.
+pub const TABLE_ID: &str = "messages-table";
+/// Characters of the value preview in a row.
+const PREVIEW_CHARS: usize = 200;
+/// Characters of the key shown in a row.
+const KEY_CHARS: usize = 64;
+const TEXT_SIZE: f32 = 13.0;
+const SMALL_SIZE: f32 = 12.0;
+const COL_PARTITION_W: f32 = 48.0;
+const COL_OFFSET_W: f32 = 84.0;
+const COL_TIME_W: f32 = 176.0;
+const COL_KEY_W: f32 = 150.0;
+const COL_SIZE_W: f32 = 72.0;
+const COL_SPACING: f32 = 8.0;
+/// Width the table's scrollbar takes beside the rows; the header leaves it free.
+const SCROLLBAR_W: f32 = 12.0;
+
+/// A pick-list option: a value with its on-screen label.
+#[derive(Clone, PartialEq)]
+struct Choice<T> {
+    value: T,
+    label: String,
+}
+
+impl<T> fmt::Display for Choice<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn start_choices() -> Vec<Choice<StartChoice>> {
+    [
+        (StartChoice::Beginning, strings::START_BEGINNING),
+        (StartChoice::LastN, strings::START_LAST_N),
+        (StartChoice::Offset, strings::START_OFFSET),
+        (StartChoice::Timestamp, strings::START_TIMESTAMP),
+    ]
+    .into_iter()
+    .map(|(value, label)| Choice {
+        value,
+        label: label.to_string(),
+    })
+    .collect()
+}
+
+/// "All", then the partitions from the loaded bounds (and the chosen one, if
+/// the bounds do not list it).
+fn partition_choices(r: &Reading) -> Vec<Choice<Option<i32>>> {
+    let mut ids: Vec<i32> = match &r.bounds {
+        Load::Ready(b) => b.iter().map(|b| b.partition).collect(),
+        _ => Vec::new(),
+    };
+    if let Some(p) = r.partition
+        && !ids.contains(&p)
+    {
+        ids.push(p);
+        ids.sort_unstable();
+    }
+    std::iter::once(Choice {
+        value: None,
+        label: strings::PARTITION_ALL.to_string(),
+    })
+    .chain(ids.into_iter().map(|p| Choice {
+        value: Some(p),
+        label: p.to_string(),
+    }))
+    .collect()
+}
+
+pub fn view<'a>(app: &'a App, r: &'a Reading) -> Element<'a, Message> {
+    let panes = pane_grid(&app.panes, move |_pane, kind, _maximized| {
+        pane_grid::Content::new(match kind {
+            Pane::Table => table(r),
+            Pane::Detail => view::detail::view(r),
+        })
+    })
+    .spacing(6)
+    .min_size(80)
+    .on_resize(8, Message::PaneResized);
+    column![
+        header(app, r),
+        controls(r),
+        status_line(r),
+        bounds_line(r),
+        panes
+    ]
+    .spacing(6)
+    .padding(8)
+    .into()
+}
+
+/// The topic's name and the decoder list.
+fn header<'a>(app: &'a App, r: &'a Reading) -> Element<'a, Message> {
+    let decoder = combo_box(
+        &app.decoder_options,
+        strings::DECODER_SEARCH,
+        Some(&DecoderOption(r.decoder.clone())),
+        |o: DecoderOption| Message::DecoderChosen(o.0),
+    )
+    .size(TEXT_SIZE)
+    .width(280);
+    row![
+        container(text(r.topic.as_str()).size(18).wrapping(Wrapping::None))
+            .width(Length::Fill)
+            .clip(true),
+        text(strings::DECODER).size(TEXT_SIZE),
+        decoder,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn field<'a>(
+    hint: &'a str,
+    value: &'a str,
+    width: f32,
+    on_input: impl Fn(String) -> ReadField + 'a,
+) -> Element<'a, Message> {
+    text_input(hint, value)
+        .on_input(move |v| Message::ReadField(on_input(v)))
+        .on_submit(Message::ReadStart)
+        .size(TEXT_SIZE)
+        .width(width)
+        .into()
+}
+
+/// Start position, partition, filter, follow and the read buttons.
+fn controls(r: &Reading) -> Element<'_, Message> {
+    let starts = start_choices();
+    let start_now = starts.iter().find(|c| c.value == r.start).cloned();
+    let start = pick_list(starts, start_now, |c: Choice<StartChoice>| {
+        Message::ReadField(ReadField::Start(c.value))
+    })
+    .text_size(TEXT_SIZE);
+    let start_field = match r.start {
+        StartChoice::Beginning => None,
+        StartChoice::LastN => Some(field(strings::LAST_N_HINT, &r.last_n, 80.0, ReadField::LastN)),
+        StartChoice::Offset => Some(field(
+            strings::OFFSET_HINT,
+            &r.offset,
+            110.0,
+            ReadField::Offset,
+        )),
+        StartChoice::Timestamp => Some(field(
+            strings::TIMESTAMP_HINT,
+            &r.timestamp,
+            190.0,
+            ReadField::Timestamp,
+        )),
+    };
+    let partitions = partition_choices(r);
+    let partition_now = partitions.iter().find(|c| c.value == r.partition).cloned();
+    let partition = pick_list(partitions, partition_now, |c: Choice<Option<i32>>| {
+        Message::ReadField(ReadField::Partition(c.value))
+    })
+    .text_size(TEXT_SIZE);
+    let filter = text_input(strings::FILTER_HINT, &r.filter)
+        .on_input(|v| Message::ReadField(ReadField::Filter(v)))
+        .on_submit(Message::ReadStart)
+        .size(TEXT_SIZE)
+        .width(Length::Fill);
+    let follow = checkbox(r.follow)
+        .label(strings::FOLLOW)
+        .on_toggle(|on| Message::ReadField(ReadField::Follow(on)))
+        .text_size(TEXT_SIZE);
+    let small = |label: &'static str| button(text(label).size(TEXT_SIZE));
+    row![start]
+        .extend(start_field)
+        .push(text(strings::PARTITION).size(TEXT_SIZE))
+        .push(partition)
+        .push(filter)
+        .push(follow)
+        .push(small(strings::READ).on_press(Message::ReadStart))
+        .push(
+            small(strings::MORE)
+                .style(button::secondary)
+                .on_press_maybe(r.can_more().then_some(Message::ReadMore)),
+        )
+        .push(
+            small(strings::STOP)
+                .style(button::danger)
+                .on_press_maybe(r.is_reading().then_some(Message::ReadStop)),
+        )
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn status_label(status: &ReadStatus) -> &'static str {
+    match status {
+        ReadStatus::Idle => strings::STATUS_IDLE,
+        ReadStatus::Running => strings::STATUS_RUNNING,
+        ReadStatus::PageEnd => strings::STATUS_PAGE_END,
+        ReadStatus::Following => strings::STATUS_FOLLOWING,
+        ReadStatus::Finished => strings::STATUS_FINISHED,
+        ReadStatus::Failed(_) => strings::STATUS_FAILED,
+    }
+}
+
+/// Status, counters, window size, evicted rows and the input error.
+fn status_line(r: &Reading) -> Element<'_, Message> {
+    let mut parts = vec![
+        status_label(&r.status).to_string(),
+        format!(
+            "{} {} / {} {}",
+            strings::SCANNED,
+            r.scanned,
+            strings::MATCHED,
+            r.matched
+        ),
+        format!("{} {}", strings::ROWS_IN_WINDOW, r.window.len()),
+    ];
+    if r.evicted > 0 {
+        parts.push(format!("{} {}", strings::EVICTED, r.evicted));
+    }
+    let mut line = row![
+        text(parts.join("  ·  "))
+            .size(SMALL_SIZE)
+            .style(text::secondary)
+    ]
+    .spacing(16);
+    if let Some(e) = &r.input_error {
+        line = line.push(text(e.as_str()).size(SMALL_SIZE).style(text::danger));
+    }
+    line.into()
+}
+
+/// One clipped line with the low and high offsets of every partition.
+fn bounds_line(r: &Reading) -> Element<'_, Message> {
+    let content = match &r.bounds {
+        Load::Idle => return space().into(),
+        Load::Loading => text(strings::LOADING).size(SMALL_SIZE),
+        Load::Failed(e) => text(e.as_str()).size(SMALL_SIZE).style(text::danger),
+        Load::Ready(bounds) => {
+            let list: Vec<String> = bounds
+                .iter()
+                .map(|b| format!("{}: {}…{}", b.partition, b.low, b.high))
+                .collect();
+            text(format!("{} {}", strings::BOUNDS, list.join("  ·  ")))
+                .size(SMALL_SIZE)
+                .style(text::secondary)
+        }
+    };
+    container(content.wrapping(Wrapping::None))
+        .width(Length::Fill)
+        .clip(true)
+        .into()
+}
+
+/// The table, or the read error with a retry button in its place.
+fn table(r: &Reading) -> Element<'_, Message> {
+    if let ReadStatus::Failed(e) = &r.status {
+        return container(
+            column![
+                text(e.as_str()).style(text::danger),
+                button(text(strings::RETRY)).on_press(Message::ReadStart),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into();
+    }
+    let body: Element<'_, Message> = if r.window.is_empty() {
+        let note = match r.status {
+            ReadStatus::Idle => strings::PRESS_READ,
+            ReadStatus::Running => strings::LOADING,
+            _ => strings::NO_MESSAGES,
+        };
+        container(text(note).style(text::secondary))
+            .center(Length::Fill)
+            .into()
+    } else {
+        // The height is known only at layout; rows are built for it there.
+        responsive(move |size| rows(r, size.height)).into()
+    };
+    column![header_row(), body].height(Length::Fill).into()
+}
+
+fn cell<'a>(content: String, width: impl Into<Length>) -> Element<'a, Message> {
+    container(text(content).size(TEXT_SIZE).wrapping(Wrapping::None))
+        .width(width)
+        .clip(true)
+        .into()
+}
+
+fn header_row<'a>() -> Element<'a, Message> {
+    let title = |label: &str, width: Length| cell(label.to_string(), width);
+    container(
+        row![
+            title(strings::COL_PARTITION, Length::Fixed(COL_PARTITION_W)),
+            title(strings::COL_OFFSET, Length::Fixed(COL_OFFSET_W)),
+            title(strings::COL_TIME, Length::Fixed(COL_TIME_W)),
+            title(strings::COL_KEY, Length::Fixed(COL_KEY_W)),
+            title(strings::COL_VALUE, Length::Fill),
+            title(strings::COL_SIZE, Length::Fixed(COL_SIZE_W)),
+        ]
+        .spacing(COL_SPACING),
+    )
+    .padding(iced::Padding {
+        top: 4.0,
+        bottom: 4.0,
+        left: 6.0,
+        right: 6.0 + SCROLLBAR_W,
+    })
+    .width(Length::Fill)
+    .style(container::secondary)
+    .into()
+}
+
+/// The rows near the viewport of a table `height` tall; spacers above and
+/// below keep the content height exact. Only these rows are formatted.
+fn rows(r: &Reading, height: f32) -> Element<'_, Message> {
+    let total = r.window.len();
+    let content_h = total as f32 * ROW_HEIGHT;
+    // The scrollable clamps its offset the same way when the content shrinks.
+    let scroll_y = r.scroll_y.min((content_h - height).max(0.0)).max(0.0);
+    let range = visible_range(scroll_y, height, total);
+    let above = range.start as f32 * ROW_HEIGHT;
+    let below = (total - range.end) as f32 * ROW_HEIGHT;
+    let visible = range.filter_map(|i| r.window.get(i)).map(|record| {
+        let selected = r.selected == Some((record.partition, record.offset));
+        record_row(record, selected)
+    });
+    let content = column![space().height(above)]
+        .extend(visible)
+        .push(space().height(below));
+    scrollable(content)
+        .id(Id::new(TABLE_ID))
+        .spacing(2)
+        .height(Length::Fill)
+        .on_scroll(|v| Message::TableScrolled(v.absolute_offset().y, v.bounds().height))
+        .into()
+}
+
+fn record_row(r: &Record, selected: bool) -> Element<'_, Message> {
+    let key: String = format::key_text(r.key.as_deref())
+        .chars()
+        .take(KEY_CHARS)
+        .collect();
+    let content = row![
+        cell(r.partition.to_string(), COL_PARTITION_W),
+        cell(r.offset.to_string(), COL_OFFSET_W),
+        cell(format::timestamp(r.timestamp_ms), COL_TIME_W),
+        cell(key, COL_KEY_W),
+        cell(format::preview(&r.value, PREVIEW_CHARS), Length::Fill),
+        cell(size_text(r.value_size), COL_SIZE_W),
+    ]
+    .spacing(COL_SPACING)
+    .align_y(Alignment::Center);
+    button(content)
+        .on_press(Message::SelectRecord(r.partition, r.offset))
+        .style(if selected {
+            button::primary
+        } else {
+            button::text
+        })
+        .width(Length::Fill)
+        .height(ROW_HEIGHT)
+        .padding([0, 6])
+        .clip(true)
+        .into()
+}
+
+/// A byte count in Б, КиБ or МиБ.
+fn size_text(bytes: usize) -> String {
+    const KIB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KIB {
+        format!("{bytes} {}", strings::BYTES)
+    } else if b < KIB * KIB {
+        format!("{:.1} {}", b / KIB, strings::KIB)
+    } else {
+        format!("{:.1} {}", b / KIB / KIB, strings::MIB)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_text;
+
+    #[test]
+    fn sizes_are_human_readable() {
+        assert_eq!(size_text(0), "0 Б");
+        assert_eq!(size_text(1023), "1023 Б");
+        assert_eq!(size_text(1536), "1.5 КиБ");
+        assert_eq!(size_text(3 * 1024 * 1024), "3.0 МиБ");
+    }
+}

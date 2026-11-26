@@ -6,10 +6,13 @@ rust-version = "1.88"
 
 [dependencies]
 kafka-explorer-core = { path = "../core" }
-iced = { version = "0.14", features = ["tokio", "highlighter"] }
+iced = { version = "0.14", features = ["tokio", "advanced"] }
 chrono = "0.4"
 rfd = "0.17"
 serde_json = { version = "1", features = ["preserve_order"] }
+# Already in the tree through the core and Iced's executor; the read batching needs its timer.
+tokio = { version = "1", features = ["time"] }
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["time", "rt", "macros", "test-util"] }

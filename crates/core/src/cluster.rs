@@ -185,6 +185,24 @@ impl Cluster {
         })
     }
 
+    /// Дескриптор без проверки связи: клиент создаётся, но ни один запрос
+    /// к брокеру не отправляется. Для тестов приложения.
+    #[doc(hidden)]
+    pub fn offline(profile: &Profile) -> Result<Cluster> {
+        let mut config = profile.client_config(None)?;
+        config.set("allow.auto.create.topics", "false");
+        let meta = Arc::new(MetaConsumer::from_config_and_context(
+            &config,
+            AuthWatch::default(),
+        )?);
+        Ok(Cluster {
+            inner: Arc::new(Inner {
+                config,
+                meta: Some(meta),
+            }),
+        })
+    }
+
     /// Топики по имени, по возрастанию. Внутренние (`__*`) только по запросу.
     pub async fn topics(&self, include_internal: bool) -> Result<Vec<TopicSummary>> {
         let meta = self.inner.meta();
@@ -276,6 +294,30 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("значение не уничтожено");
         assert_ne!(id, std::thread::current().id());
+    }
+
+    #[test]
+    fn offline_cluster_is_built_without_a_broker() {
+        // Nothing listens on port 1: a metadata request would fail or wait.
+        let profile = crate::profile::Profile {
+            name: "offline".into(),
+            bootstrap_servers: "127.0.0.1:1".into(),
+            security: crate::profile::Security::Plaintext,
+            sasl_mechanism: None,
+            username: None,
+            ca_file: None,
+            extra: Default::default(),
+            topic_decoders: Default::default(),
+        };
+        let started = Instant::now();
+        let cluster = super::Cluster::offline(&profile).expect("offline cluster");
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(format!("{cluster:?}"), "Cluster(..)");
+        let invalid = crate::profile::Profile {
+            bootstrap_servers: " ".into(),
+            ..profile
+        };
+        assert!(super::Cluster::offline(&invalid).is_err());
     }
 
     #[test]

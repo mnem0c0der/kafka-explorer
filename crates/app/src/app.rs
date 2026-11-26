@@ -6,14 +6,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::task::Handle;
-use iced::widget::{column, container, row, rule, text, text_editor};
+use iced::widget::{column, combo_box, container, pane_grid, row, rule, text, text_editor};
 use iced::{Element, Length, Task};
 use kafka_explorer_core::{
-    Cluster, Error, GroupSummary, SchemaSet, SecretStore, Security, Settings, TopicSummary,
+    Cluster, DecoderChoice, Error, GroupSummary, PartitionBounds, ReadEvent, SchemaSet,
+    SecretStore, Security, Settings, TopicSummary,
 };
 
+use crate::state::reading::{DecoderOption, decoder_options};
 use crate::state::{
-    ClusterState, Connection, FormField, ListKind, Load, Masked, ProfileForm, Selection,
+    ClusterState, Connection, DetailTab, FormField, ListKind, Load, Masked, Pane, ProfileForm,
+    ReadField, Reading, Selection,
 };
 use crate::{strings, view};
 
@@ -37,6 +40,16 @@ pub struct App {
     pending: HashMap<String, Vec<Handle>>,
     /// The form's running connection check.
     pub(crate) form_test: Option<Handle>,
+    /// The reading panel of the selected topic.
+    pub reading: Option<Reading>,
+    /// The running read of `reading`.
+    pub read_handle: Option<Handle>,
+    /// The running load of `reading`'s partition bounds.
+    pub(crate) bounds_task: Option<Handle>,
+    /// The decoder list: "Auto", "Protobuf without schema", the schemas' types.
+    pub(crate) decoder_options: combo_box::State<DecoderOption>,
+    /// The message table above, the detail view below; the split is draggable.
+    pub(crate) panes: pane_grid::State<Pane>,
 }
 
 /// `Debug` is written by hand so the typed password is never printed.
@@ -73,6 +86,23 @@ pub enum Message {
     ProtoDirPicked(Option<PathBuf>),
     RemoveProtoDir(PathBuf),
     ReloadSchemas,
+    /// Partition bounds of (profile, topic).
+    BoundsLoaded(String, String, Result<Vec<PartitionBounds>, Error>),
+    ReadField(ReadField),
+    ReadStart,
+    ReadMore,
+    ReadStop,
+    /// Events of the read with this run id, in order (batched; see `state::reading`).
+    ReadEvents(u64, Vec<ReadEvent>),
+    SelectRecord(i32, i64),
+    DetailTab(DetailTab),
+    /// Selection, scrolling or copying in the read-only detail text.
+    DetailAction(text_editor::Action),
+    DecoderChosen(DecoderChoice),
+    /// The message table's vertical offset and viewport height.
+    TableScrolled(f32, f32),
+    /// The split between the table and the detail view was dragged.
+    PaneResized(pane_grid::ResizeEvent),
 }
 
 impl fmt::Debug for Message {
@@ -116,6 +146,25 @@ impl fmt::Debug for Message {
             Message::ProtoDirPicked(d) => f.debug_tuple("ProtoDirPicked").field(d).finish(),
             Message::RemoveProtoDir(d) => f.debug_tuple("RemoveProtoDir").field(d).finish(),
             Message::ReloadSchemas => f.write_str("ReloadSchemas"),
+            Message::BoundsLoaded(p, t, r) => f
+                .debug_tuple("BoundsLoaded")
+                .field(p)
+                .field(t)
+                .field(r)
+                .finish(),
+            Message::ReadField(v) => f.debug_tuple("ReadField").field(v).finish(),
+            Message::ReadStart => f.write_str("ReadStart"),
+            Message::ReadMore => f.write_str("ReadMore"),
+            Message::ReadStop => f.write_str("ReadStop"),
+            Message::ReadEvents(id, e) => f.debug_tuple("ReadEvents").field(id).field(e).finish(),
+            Message::SelectRecord(p, o) => f.debug_tuple("SelectRecord").field(p).field(o).finish(),
+            Message::DetailTab(t) => f.debug_tuple("DetailTab").field(t).finish(),
+            Message::DetailAction(a) => f.debug_tuple("DetailAction").field(a).finish(),
+            Message::DecoderChosen(d) => f.debug_tuple("DecoderChosen").field(d).finish(),
+            Message::TableScrolled(y, h) => {
+                f.debug_tuple("TableScrolled").field(y).field(h).finish()
+            }
+            Message::PaneResized(e) => f.debug_tuple("PaneResized").field(e).finish(),
         }
     }
 }
@@ -131,6 +180,9 @@ impl Message {
                 | Message::ListScrolled(..)
                 | Message::FormTested(_)
                 | Message::ProtoDirPicked(_)
+                | Message::BoundsLoaded(..)
+                | Message::ReadEvents(..)
+                | Message::TableScrolled(..)
         )
     }
 }
@@ -151,6 +203,7 @@ impl App {
             .iter()
             .map(|p| (p.name.clone(), ClusterState::new()))
             .collect();
+        let decoder_options = decoder_options(&schemas);
         App {
             settings,
             settings_path,
@@ -165,6 +218,11 @@ impl App {
             notice: None,
             pending: HashMap::new(),
             form_test: None,
+            reading: None,
+            read_handle: None,
+            bounds_task: None,
+            decoder_options,
+            panes: crate::state::reading::panes(),
         }
     }
 
@@ -218,6 +276,7 @@ impl App {
                 }
                 if self.selection.profile() == Some(name.as_str()) {
                     self.selection = Selection::None;
+                    self.close_reading();
                 }
                 Task::none()
             }
@@ -246,11 +305,9 @@ impl App {
                 }
                 Task::none()
             }
-            Message::SelectTopic(profile, topic) => {
-                self.selection = Selection::Topic { profile, topic };
-                Task::none()
-            }
+            Message::SelectTopic(profile, topic) => self.open_topic(profile, topic),
             Message::SelectGroup(profile, group) => {
+                self.close_reading();
                 self.selection = Selection::Group { profile, group };
                 Task::none()
             }
@@ -335,13 +392,55 @@ impl App {
                 self.reload_schemas();
                 Task::none()
             }
+            Message::BoundsLoaded(profile, topic, result) => {
+                self.bounds_loaded(profile, topic, result);
+                Task::none()
+            }
+            Message::ReadField(field) => {
+                self.read_field(field);
+                Task::none()
+            }
+            Message::ReadStart => self.read_start(false),
+            Message::ReadMore => self.read_start(true),
+            Message::ReadStop => {
+                self.read_stop();
+                Task::none()
+            }
+            Message::ReadEvents(run_id, events) => {
+                self.read_events(run_id, events);
+                Task::none()
+            }
+            Message::SelectRecord(partition, offset) => {
+                self.select_record(partition, offset);
+                Task::none()
+            }
+            Message::DetailTab(tab) => {
+                self.detail_tab(tab);
+                Task::none()
+            }
+            Message::DetailAction(action) => {
+                self.detail_action(action);
+                Task::none()
+            }
+            Message::DecoderChosen(choice) => self.decoder_chosen(choice),
+            Message::TableScrolled(y, _height) => {
+                if let Some(r) = &mut self.reading {
+                    r.scroll_y = y;
+                }
+                Task::none()
+            }
+            Message::PaneResized(pane_grid::ResizeEvent { split, ratio }) => {
+                self.panes.resize(split, ratio);
+                Task::none()
+            }
         }
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let right: Element<'_, Message> = match &self.form {
-            Some(form) => view::profile_form::view(self, form),
-            None => container(text(strings::NOTHING_SELECTED))
+        let right: Element<'_, Message> = match (&self.form, &self.reading) {
+            (Some(form), _) => view::profile_form::view(self, form),
+            (None, Some(reading)) => view::messages::view(self, reading),
+            (None, None) => container(text(strings::NOTHING_SELECTED))
                 .center(Length::Fill)
                 .into(),
         };
@@ -469,6 +568,7 @@ impl App {
         self.clusters.remove(name);
         if self.selection.profile() == Some(name) {
             self.selection = Selection::None;
+            self.close_reading();
         }
     }
 
@@ -500,6 +600,7 @@ impl App {
     fn reload_schemas(&mut self) {
         match SchemaSet::load(&self.settings.proto_dirs) {
             Ok(schemas) => {
+                self.decoder_options = decoder_options(&schemas);
                 self.schemas = schemas;
                 self.schema_error = None;
             }
@@ -539,9 +640,12 @@ pub mod test_support {
     use std::ops::{Deref, DerefMut};
     use std::sync::Arc;
 
-    use kafka_explorer_core::{MemoryStore, Profile, SaslMechanism, Security, Settings};
+    use kafka_explorer_core::{
+        Cluster, Decoded, MemoryStore, Profile, Record, SaslMechanism, Security, Settings,
+    };
 
     use super::App;
+    use crate::state::Connection;
 
     /// An `App` together with the temporary folder holding its settings file;
     /// the folder is removed when the test drops it.
@@ -601,6 +705,31 @@ pub mod test_support {
             ..plain(name)
         }
     }
+
+    /// An app with one plaintext profile that counts as connected; its
+    /// `Cluster` was built without contacting a broker.
+    pub fn connected_app(name: &str) -> TestApp {
+        let profile = plain(name);
+        let cluster = Cluster::offline(&profile).unwrap();
+        let mut a = app_with(vec![profile]);
+        if let Some(c) = a.clusters.get_mut(name) {
+            c.connection = Connection::Connected(cluster);
+        }
+        a
+    }
+
+    /// A text record at `partition`/`offset`.
+    pub fn rec(partition: i32, offset: i64) -> Record {
+        Record {
+            partition,
+            offset,
+            timestamp_ms: Some(1_700_000_000_000),
+            key: Some(format!("k{offset}").into_bytes()),
+            headers: vec![],
+            value_size: 5,
+            value: Decoded::Text(format!("v{offset}")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -611,9 +740,9 @@ mod tests {
 
     use kafka_explorer_core::{DecoderChoice, Error, MemoryStore, Security, TopicSummary};
 
-    use super::test_support::{app_with, plain, sasl};
+    use super::test_support::{app_with, connected_app, plain, rec, sasl};
     use super::{App, Message};
-    use crate::state::{Connection, FormField, Load, Selection};
+    use crate::state::{Connection, FormField, Load, ReadStatus, Selection};
 
     fn core_fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures")
@@ -909,5 +1038,63 @@ mod tests {
         assert_eq!(a.settings.proto_dirs.len(), 1);
         let on_disk = kafka_explorer_core::Settings::load(&a.settings_path).unwrap();
         assert_eq!(on_disk.proto_dirs, vec![core_fixtures().join("proto")]);
+    }
+
+    #[test]
+    fn selecting_topic_uses_saved_decoder_and_choice_is_persisted() {
+        let mut p = plain("local");
+        p.topic_decoders
+            .insert("orders".into(), DecoderChoice::ProtobufRaw);
+        let mut a = app_with(vec![p]);
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        assert_eq!(
+            a.reading.as_ref().unwrap().decoder,
+            DecoderChoice::ProtobufRaw
+        );
+        let _ = a.update(Message::DecoderChosen(DecoderChoice::Auto));
+        assert!(!a.settings.profiles[0].topic_decoders.contains_key("orders"));
+        assert!(
+            !std::fs::read_to_string(&a.settings_path)
+                .unwrap()
+                .contains("orders")
+        );
+    }
+
+    #[test]
+    fn start_clears_window_and_bumps_run_id() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        a.reading.as_mut().unwrap().window.push(rec(0, 1));
+        let before = a.reading.as_ref().unwrap().run_id;
+        let _ = a.update(Message::ReadStart);
+        let x = a.reading.as_ref().unwrap();
+        assert_eq!(
+            (x.window.len(), x.status.clone(), x.run_id),
+            (0, ReadStatus::Running, before + 1)
+        );
+    }
+
+    #[test]
+    fn stop_sets_idle() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::ReadStart);
+        let _ = a.update(Message::ReadStop);
+        assert_eq!(a.reading.as_ref().unwrap().status, ReadStatus::Idle);
+        assert!(a.read_handle.is_none());
+    }
+
+    #[test]
+    fn unknown_protobuf_type_fails_before_reading() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::DecoderChosen(DecoderChoice::Protobuf {
+            message_type: "nope.X".into(),
+        }));
+        let _ = a.update(Message::ReadStart);
+        assert!(matches!(
+            a.reading.as_ref().unwrap().status,
+            ReadStatus::Failed(_)
+        ));
     }
 }

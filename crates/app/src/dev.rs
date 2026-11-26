@@ -5,8 +5,10 @@
 use std::time::Duration;
 
 use iced::Task;
+use kafka_explorer_core::DecoderChoice;
 
 use crate::app::Message;
+use crate::state::{DetailTab, ReadField, StartChoice};
 
 pub const DEV_ENV: &str = "KAFKA_EXPLORER_DEV";
 
@@ -19,7 +21,15 @@ pub enum Step {
     EditProfile(String),
     SelectTopic { profile: String, topic: String },
     SelectGroup { profile: String, group: String },
+    Read,
+    More,
+    Stop,
+    Field(ReadField),
+    Decoder(DecoderChoice),
+    SelectRecord { partition: i32, offset: i64 },
+    Tab(DetailTab),
 }
+
 
 /// Parses a script; each step is either understood or returned as written.
 /// Blank steps are skipped.
@@ -48,6 +58,57 @@ fn parse_step(step: &str) -> Option<Step> {
         "edit-profile" => named(Step::EditProfile),
         "select-topic" => pair().map(|(profile, topic)| Step::SelectTopic { profile, topic }),
         "select-group" => pair().map(|(profile, group)| Step::SelectGroup { profile, group }),
+        "read" if arg.is_empty() => Some(Step::Read),
+        "more" if arg.is_empty() => Some(Step::More),
+        "stop" if arg.is_empty() => Some(Step::Stop),
+        "start" => {
+            let start = match arg {
+                "beginning" => StartChoice::Beginning,
+                "last-n" => StartChoice::LastN,
+                "offset" => StartChoice::Offset,
+                "timestamp" => StartChoice::Timestamp,
+                _ => return None,
+            };
+            Some(Step::Field(ReadField::Start(start)))
+        }
+        // The text is passed as typed, so invalid input can be shown too.
+        "last-n" => Some(Step::Field(ReadField::LastN(arg.to_string()))),
+        "offset" => Some(Step::Field(ReadField::Offset(arg.to_string()))),
+        "timestamp" => Some(Step::Field(ReadField::Timestamp(arg.to_string()))),
+        "filter" => Some(Step::Field(ReadField::Filter(arg.to_string()))),
+        "partition" => match arg {
+            "all" => Some(Step::Field(ReadField::Partition(None))),
+            n => n
+                .parse()
+                .ok()
+                .map(|n| Step::Field(ReadField::Partition(Some(n)))),
+        },
+        "follow" => match arg {
+            "on" => Some(Step::Field(ReadField::Follow(true))),
+            "off" => Some(Step::Field(ReadField::Follow(false))),
+            _ => None,
+        },
+        "decoder" => match arg {
+            "" => None,
+            "auto" => Some(Step::Decoder(DecoderChoice::Auto)),
+            "raw" => Some(Step::Decoder(DecoderChoice::ProtobufRaw)),
+            t => Some(Step::Decoder(DecoderChoice::Protobuf {
+                message_type: t.to_string(),
+            })),
+        },
+        "select-record" => {
+            let (p, o) = arg.split_once('/')?;
+            Some(Step::SelectRecord {
+                partition: p.parse().ok()?,
+                offset: o.parse().ok()?,
+            })
+        }
+        "tab" => match arg {
+            "value" => Some(Step::Tab(DetailTab::Value)),
+            "key" => Some(Step::Tab(DetailTab::Key)),
+            "headers" => Some(Step::Tab(DetailTab::Headers)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -78,6 +139,15 @@ fn step_task(step: Step) -> Task<Message> {
         Step::EditProfile(p) => Task::done(Message::EditProfile(p)),
         Step::SelectTopic { profile, topic } => Task::done(Message::SelectTopic(profile, topic)),
         Step::SelectGroup { profile, group } => Task::done(Message::SelectGroup(profile, group)),
+        Step::Read => Task::done(Message::ReadStart),
+        Step::More => Task::done(Message::ReadMore),
+        Step::Stop => Task::done(Message::ReadStop),
+        Step::Field(field) => Task::done(Message::ReadField(field)),
+        Step::Decoder(choice) => Task::done(Message::DecoderChosen(choice)),
+        Step::SelectRecord { partition, offset } => {
+            Task::done(Message::SelectRecord(partition, offset))
+        }
+        Step::Tab(tab) => Task::done(Message::DetailTab(tab)),
     }
 }
 
@@ -117,6 +187,68 @@ mod tests {
                     profile: "local".into(),
                     group: "billing/v2".into()
                 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_reading_steps() {
+        let steps = parse(
+            "read;more;stop;start:beginning;start:last-n;start:offset;start:timestamp;\
+             last-n:300;offset:42;timestamp:2026-11-26 10:00;partition:all;partition:2;\
+             filter:needle;filter:;follow:on;follow:off;decoder:auto;decoder:raw;\
+             decoder:shop.v1.Order;select-record:1/77;tab:value;tab:key;tab:headers",
+        );
+        let f = |field| Ok(Step::Field(field));
+        assert_eq!(
+            steps,
+            vec![
+                Ok(Step::Read),
+                Ok(Step::More),
+                Ok(Step::Stop),
+                f(ReadField::Start(StartChoice::Beginning)),
+                f(ReadField::Start(StartChoice::LastN)),
+                f(ReadField::Start(StartChoice::Offset)),
+                f(ReadField::Start(StartChoice::Timestamp)),
+                f(ReadField::LastN("300".into())),
+                f(ReadField::Offset("42".into())),
+                f(ReadField::Timestamp("2026-11-26 10:00".into())),
+                f(ReadField::Partition(None)),
+                f(ReadField::Partition(Some(2))),
+                f(ReadField::Filter("needle".into())),
+                f(ReadField::Filter(String::new())),
+                f(ReadField::Follow(true)),
+                f(ReadField::Follow(false)),
+                Ok(Step::Decoder(DecoderChoice::Auto)),
+                Ok(Step::Decoder(DecoderChoice::ProtobufRaw)),
+                Ok(Step::Decoder(DecoderChoice::Protobuf {
+                    message_type: "shop.v1.Order".into()
+                })),
+                Ok(Step::SelectRecord {
+                    partition: 1,
+                    offset: 77
+                }),
+                Ok(Step::Tab(DetailTab::Value)),
+                Ok(Step::Tab(DetailTab::Key)),
+                Ok(Step::Tab(DetailTab::Headers)),
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_reading_steps_are_returned_as_written() {
+        assert_eq!(
+            parse("read:x;start:later;partition:two;follow:yes;decoder;decoder:;select-record:1;select-record:a/2;tab:body"),
+            vec![
+                Err("read:x".into()),
+                Err("start:later".into()),
+                Err("partition:two".into()),
+                Err("follow:yes".into()),
+                Err("decoder".into()),
+                Err("decoder:".into()),
+                Err("select-record:1".into()),
+                Err("select-record:a/2".into()),
+                Err("tab:body".into()),
             ]
         );
     }
