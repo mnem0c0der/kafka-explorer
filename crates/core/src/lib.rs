@@ -1,7 +1,9 @@
+pub mod decode;
 pub mod error;
 pub mod profile;
 pub mod secrets;
 
+pub use decode::{Decoded, decode_auto, matches_filter};
 pub use error::{Error, OP_TIMEOUT, Result};
 pub use profile::{DecoderChoice, FORBIDDEN_EXTRA, Profile, SaslMechanism, Security, Settings};
 pub use secrets::{KeyringStore, MemoryStore, SecretStore, default_store};
