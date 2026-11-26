@@ -1,0 +1,300 @@
+//! Pure text formatting for the message table and the detail view.
+
+use chrono::{Local, NaiveDateTime, TimeZone};
+use kafka_explorer_core::Decoded;
+use std::fmt::Write as _;
+use std::io;
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+/// Latest timestamp rendered (end of year 9999, UTC); anything beyond is shown as "—".
+const MAX_TIMESTAMP_MS: i64 = 253_402_300_799_999;
+
+fn push_hex(out: &mut String, byte: u8) {
+    out.push(HEX[usize::from(byte >> 4)] as char);
+    out.push(HEX[usize::from(byte & 0x0f)] as char);
+}
+
+/// 16 bytes per line: 8-digit hex offset, two spaces, bytes padded to 47 columns, two spaces, `|ascii|`.
+pub fn hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(16) * 77);
+    for (i, chunk) in bytes.chunks(16).enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let _ = write!(out, "{:08x}  ", i * 16);
+        let start = out.len();
+        for (j, &b) in chunk.iter().enumerate() {
+            if j > 0 {
+                out.push(' ');
+            }
+            push_hex(&mut out, b);
+        }
+        while out.len() - start < 47 {
+            out.push(' ');
+        }
+        out.push_str("  |");
+        out.extend(chunk.iter().map(|&b| {
+            if (0x20..0x7f).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        }));
+        out.push('|');
+    }
+    out
+}
+
+/// Collapses whitespace/control runs into one space, trims, and cuts to `max_chars`
+/// characters followed by '…'. `more` says the input was already cut by the caller.
+fn collapse_truncate(chars: impl Iterator<Item = char>, max_chars: usize, more: bool) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut pending_space = false;
+    let mut truncated = more;
+    for c in chars {
+        if c.is_whitespace() || c.is_control() {
+            pending_space = count > 0;
+            continue;
+        }
+        let needed = if pending_space { 2 } else { 1 };
+        if count + needed > max_chars {
+            truncated = true;
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        out.push(c);
+        count += 1;
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+/// Writer that keeps at most `limit` bytes and fails once more is written.
+struct Bounded {
+    buf: Vec<u8>,
+    limit: usize,
+    overflow: bool,
+}
+
+impl io::Write for Bounded {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let room = self.limit - self.buf.len();
+        let take = room.min(data.len());
+        self.buf.extend_from_slice(&data[..take]);
+        if take < data.len() {
+            self.overflow = true;
+            return Err(io::Error::other("preview limit reached"));
+        }
+        Ok(take)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One-line preview of a value, at most `max_chars` characters plus a trailing '…' when cut.
+pub fn preview(value: &Decoded, max_chars: usize) -> String {
+    match value {
+        Decoded::Null => "null".to_string(),
+        Decoded::Text(s) => collapse_truncate(s.chars(), max_chars, false),
+        Decoded::Json(v) => {
+            // Compact JSON has no raw whitespace outside strings, and a char is at most 4 bytes,
+            // so this many bytes always cover max_chars + 1 characters when the document is longer.
+            let mut w = Bounded {
+                buf: Vec::new(),
+                limit: max_chars.saturating_mul(4).saturating_add(4),
+                overflow: false,
+            };
+            let _ = serde_json::to_writer(&mut w, v);
+            let valid = match std::str::from_utf8(&w.buf) {
+                Ok(s) => s,
+                Err(e) => std::str::from_utf8(&w.buf[..e.valid_up_to()]).unwrap_or(""),
+            };
+            collapse_truncate(valid.chars(), max_chars, w.overflow)
+        }
+        Decoded::Binary(bytes) => {
+            // Each byte renders as 3 characters ("xx "), so this many bytes cover max_chars + 1.
+            let take = (max_chars / 3).saturating_add(2).min(bytes.len());
+            let mut s = String::with_capacity(take * 3);
+            for (i, &b) in bytes[..take].iter().enumerate() {
+                if i > 0 {
+                    s.push(' ');
+                }
+                push_hex(&mut s, b);
+            }
+            collapse_truncate(s.chars(), max_chars, take < bytes.len())
+        }
+        Decoded::Failed { reason, .. } => {
+            collapse_truncate(format!("⚠ {reason}").chars(), max_chars, false)
+        }
+    }
+}
+
+/// Key as text: `null`, the UTF-8 string, or `0x` + hex for non-UTF-8 bytes.
+pub fn key_text(key: Option<&[u8]>) -> String {
+    match key {
+        None => "null".to_string(),
+        Some(bytes) => match std::str::from_utf8(bytes) {
+            Ok(s) => s.to_string(),
+            Err(_) => {
+                let mut s = String::with_capacity(2 + bytes.len() * 2);
+                s.push_str("0x");
+                for &b in bytes {
+                    push_hex(&mut s, b);
+                }
+                s
+            }
+        },
+    }
+}
+
+/// Full value text for the detail view.
+pub fn detail_text(value: &Decoded) -> String {
+    match value {
+        Decoded::Null => "null".to_string(),
+        Decoded::Json(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
+        Decoded::Text(s) => s.clone(),
+        Decoded::Binary(b) => hex_dump(b),
+        Decoded::Failed { reason, raw } => format!("{reason}\n\n{}", hex_dump(raw)),
+    }
+}
+
+/// Local time `YYYY-MM-DD HH:MM:SS.mmm`; `None`, negative or out-of-range values give "—".
+pub fn timestamp(ms: Option<i64>) -> String {
+    ms.filter(|ms| (0..=MAX_TIMESTAMP_MS).contains(ms))
+        .and_then(|ms| Local.timestamp_millis_opt(ms).single())
+        .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
+        .unwrap_or_else(|| "—".to_string())
+}
+
+/// Parses local `YYYY-MM-DD HH:MM[:SS]` into epoch milliseconds. For a local time that is
+/// ambiguous (DST change) the earliest interpretation is used; a nonexistent one gives `None`.
+pub fn parse_timestamp(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M"))
+        .ok()?;
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|t| t.timestamp_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kafka_explorer_core::Decoded;
+
+    #[test]
+    fn hex_dump_lines() {
+        assert_eq!(
+            hex_dump(b"Hello"),
+            format!("00000000  {:<47}  |Hello|", "48 65 6c 6c 6f")
+        );
+        let d = hex_dump(&[0u8; 17]);
+        let lines: Vec<&str> = d.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].starts_with("00000010  00 "));
+        assert!(lines[0].ends_with("|................|"));
+        assert_eq!(hex_dump(&[]), "");
+    }
+    #[test]
+    fn preview_is_single_line_and_truncated() {
+        assert_eq!(preview(&Decoded::Null, 10), "null");
+        assert_eq!(preview(&Decoded::Text("a\nb".into()), 10), "a b");
+        assert_eq!(preview(&Decoded::Text("abcdefghijkl".into()), 5), "abcde…");
+        assert_eq!(
+            preview(&Decoded::Json(serde_json::json!({"id": 1})), 50),
+            r#"{"id":1}"#
+        );
+        assert_eq!(preview(&Decoded::Binary(vec![1, 2]), 50), "01 02");
+        assert!(
+            preview(
+                &Decoded::Failed {
+                    reason: "bad".into(),
+                    raw: vec![]
+                },
+                50
+            )
+            .starts_with("⚠ bad")
+        );
+    }
+    #[test]
+    fn preview_never_splits_characters_and_collapses_whitespace() {
+        assert_eq!(preview(&Decoded::Text("приветмир".into()), 6), "привет…");
+        assert_eq!(
+            preview(&Decoded::Text("a \t\r\n\n b\u{0}c".into()), 20),
+            "a b c"
+        );
+        assert_eq!(preview(&Decoded::Text("abc".into()), 3), "abc");
+        assert_eq!(preview(&Decoded::Text("".into()), 3), "");
+    }
+    #[test]
+    fn preview_json_is_bounded() {
+        let big: Vec<i64> = (0..2_000_000).collect();
+        let v = Decoded::Json(serde_json::json!({ "k": big }));
+        let t = std::time::Instant::now();
+        let p = preview(&v, 20);
+        assert!(t.elapsed().as_millis() < 500, "took {:?}", t.elapsed());
+        assert_eq!(p.chars().count(), 21);
+        assert!(p.starts_with(r#"{"k":[0,1,2,3,4,5,6"#), "{p}");
+        assert!(p.ends_with('…'));
+    }
+    #[test]
+    fn preview_binary_is_bounded_and_truncated() {
+        let p = preview(&Decoded::Binary(vec![0xab; 5_000_000]), 8);
+        assert_eq!(p, "ab ab ab…");
+    }
+    #[test]
+    fn key_text_variants() {
+        assert_eq!(key_text(None), "null");
+        assert_eq!(key_text(Some(b"user-1")), "user-1");
+        assert_eq!(key_text(Some(&[0xff, 0x01])), "0xff01");
+    }
+    #[test]
+    fn detail_pretty_json() {
+        assert_eq!(
+            detail_text(&Decoded::Json(serde_json::json!({"a": 1}))),
+            "{\n  \"a\": 1\n}"
+        );
+    }
+    #[test]
+    fn detail_other_variants() {
+        assert_eq!(detail_text(&Decoded::Null), "null");
+        assert_eq!(detail_text(&Decoded::Text("x\ny".into())), "x\ny");
+        assert_eq!(detail_text(&Decoded::Binary(vec![1])), hex_dump(&[1]));
+        let d = detail_text(&Decoded::Failed {
+            reason: "bad".into(),
+            raw: vec![65],
+        });
+        assert_eq!(d, format!("bad\n\n{}", hex_dump(&[65])));
+    }
+    #[test]
+    fn json_keeps_source_key_order() {
+        let v: serde_json::Value = serde_json::from_str(r#"{"z":1,"a":2}"#).unwrap();
+        assert_eq!(preview(&Decoded::Json(v), 50), r#"{"z":1,"a":2}"#);
+    }
+    #[test]
+    fn timestamp_roundtrip() {
+        let ms = parse_timestamp("2026-11-26 10:00:00").unwrap();
+        assert_eq!(timestamp(Some(ms)), "2026-11-26 10:00:00.000");
+        assert_eq!(parse_timestamp("2026-11-26 10:00"), Some(ms));
+        assert_eq!(parse_timestamp("вчера"), None);
+        assert_eq!(timestamp(None), "—");
+    }
+    #[test]
+    fn timestamp_out_of_range_and_negative() {
+        assert_eq!(timestamp(Some(-1)), "—");
+        assert_eq!(timestamp(Some(i64::MAX)), "—");
+        assert_eq!(timestamp(Some(i64::MIN)), "—");
+        assert_eq!(parse_timestamp(""), None);
+        assert_eq!(parse_timestamp("2026-13-40 10:00"), None);
+    }
+}
