@@ -22,6 +22,8 @@ pub struct GroupView {
 impl App {
     /// Opens the lag screen of `group`, closing the reading panel.
     pub(crate) fn open_group(&mut self, profile: String, group: String) -> Task<Message> {
+        // The form takes the right pane over everything: a selection closes it.
+        self.close_form();
         self.close_reading();
         self.close_group_view();
         self.selection = Selection::Group {

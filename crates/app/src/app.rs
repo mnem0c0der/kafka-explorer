@@ -971,6 +971,22 @@ mod tests {
     }
 
     #[test]
+    fn selecting_a_topic_or_group_closes_the_profile_form() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::EditProfile("local".into()));
+        assert!(a.form.is_some());
+        // The same topic again: the panel is kept, the form still closes.
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        assert!(a.form.is_none());
+        assert!(a.reading.is_some());
+        let _ = a.update(Message::EditProfile("local".into()));
+        let _ = a.update(Message::SelectGroup("local".into(), "g".into()));
+        assert!(a.form.is_none());
+        assert!(a.group_view.is_some());
+    }
+
+    #[test]
     fn rename_moves_password_and_topic_decoders_survive() {
         let mut p = sasl("old");
         p.topic_decoders

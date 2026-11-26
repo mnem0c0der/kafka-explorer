@@ -454,6 +454,8 @@ impl App {
 
     /// Opens the panel for `topic` with its saved decoder and loads its bounds.
     pub(crate) fn open_topic(&mut self, profile: String, topic: String) -> Task<Message> {
+        // The form takes the right pane over everything: a selection closes it.
+        self.close_form();
         self.close_group_view();
         self.selection = Selection::Topic {
             profile: profile.clone(),
