@@ -117,8 +117,19 @@ pub const SCANNED: &str = "просмотрено";
 pub const MATCHED: &str = "найдено";
 pub const ROWS_IN_WINDOW: &str = "строк в окне:";
 pub const EVICTED: &str = "вытеснено";
-/// Prefix of the partition-bounds line, e.g. "Партиции: 0: 0…333".
-pub const BOUNDS: &str = "Партиции:";
+/// The heading of the partitions block: the partition count and the
+/// messages between their first and last offsets.
+pub fn partitions_summary(count: usize, messages: u64) -> String {
+    format!(
+        "Партиций: {}  ·  сообщений: {}",
+        crate::format::thousands_unsigned(u64::try_from(count).unwrap_or(u64::MAX)),
+        crate::format::thousands_unsigned(messages)
+    )
+}
+/// Columns of the partitions table.
+pub const COL_FIRST_OFFSET: &str = "Начало";
+pub const COL_LAST_OFFSET: &str = "Конец";
+pub const COL_MESSAGES: &str = "Сообщений";
 
 pub const COL_PARTITION: &str = "Парт.";
 pub const COL_OFFSET: &str = "Смещение";

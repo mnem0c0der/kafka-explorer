@@ -77,6 +77,10 @@ pub struct Reading {
     pub bounds: Load<Vec<PartitionBounds>>,
     /// Id of the bounds load whose result is awaited; any other is stale.
     pub bounds_request: u64,
+    /// The partitions table under the bounds summary is shown.
+    pub bounds_open: bool,
+    /// Vertical offset of the partitions table, for `visible_range`.
+    pub bounds_scroll_y: f32,
     pub start: StartChoice,
     pub last_n: String,
     pub offset: String,
@@ -125,6 +129,8 @@ impl Reading {
             topic: topic.to_string(),
             bounds: Load::Idle,
             bounds_request: 0,
+            bounds_open: false,
+            bounds_scroll_y: 0.0,
             start: StartChoice::LastN,
             last_n: DEFAULT_LAST_N.to_string(),
             offset: String::new(),
@@ -292,6 +298,23 @@ impl Reading {
         self.scroll_y = 0.0;
         self.selection_changed();
     }
+}
+
+/// The number of partitions and the messages they hold: the sum of
+/// `high − low` over the partitions, an inverted pair counting as none.
+/// The sum saturates instead of overflowing.
+pub fn bounds_summary(bounds: &[PartitionBounds]) -> (usize, u64) {
+    let messages = bounds
+        .iter()
+        .map(partition_messages)
+        .fold(0u64, u64::saturating_add);
+    (bounds.len(), messages)
+}
+
+/// Messages between a partition's low and high offsets; never negative.
+pub fn partition_messages(b: &PartitionBounds) -> u64 {
+    let n = i128::from(b.high) - i128::from(b.low);
+    u64::try_from(n.max(0)).unwrap_or(u64::MAX)
 }
 
 /// Groups `events` into batches: a batch starts with the next event and takes
@@ -507,6 +530,19 @@ impl App {
                 Ok(b) => Load::Ready(b),
                 Err(e) => Load::Failed(e.to_string()),
             };
+        }
+    }
+
+    /// Shows or hides the partitions table; a reload keeps the choice.
+    pub(crate) fn toggle_bounds(&mut self) {
+        if let Some(r) = &mut self.reading {
+            r.bounds_open = !r.bounds_open;
+        }
+    }
+
+    pub(crate) fn bounds_scrolled(&mut self, y: f32) {
+        if let Some(r) = &mut self.reading {
+            r.bounds_scroll_y = y;
         }
     }
 
@@ -917,6 +953,37 @@ mod tests {
         x.run_id = 2;
         x.apply(1, ReadEvent::Record(rec(0, 1)));
         assert_eq!(x.window.len(), 0);
+    }
+
+    #[test]
+    fn summary_counts_partitions_and_messages_without_overflow() {
+        let b = |p, low, high| PartitionBounds {
+            partition: p,
+            low,
+            high,
+        };
+        assert_eq!(
+            bounds_summary(&[b(0, 0, 100), b(1, 40, 50), b(2, 7, 7)]),
+            (3, 110)
+        );
+        assert_eq!(bounds_summary(&[]), (0, 0));
+        assert_eq!(bounds_summary(&[b(0, 10, 5)]), (1, 0)); // перевёрнутые границы не дают отрицательного
+        assert_eq!(
+            bounds_summary(&[b(0, 0, i64::MAX), b(1, 0, i64::MAX)]).1,
+            2 * (i64::MAX as u64)
+        );
+    }
+
+    #[test]
+    fn bounds_block_toggles_and_survives_reload() {
+        use crate::app::Message;
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        assert!(!a.reading.as_ref().unwrap().bounds_open);
+        let _ = a.update(Message::ToggleBounds);
+        assert!(a.reading.as_ref().unwrap().bounds_open);
+        let _ = a.update(Message::ReadStart); // перезагружает границы
+        assert!(a.reading.as_ref().unwrap().bounds_open);
     }
 
     #[test]

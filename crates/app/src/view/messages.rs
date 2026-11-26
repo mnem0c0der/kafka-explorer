@@ -9,10 +9,10 @@ use iced::widget::{
     scrollable, space, text, text_input,
 };
 use iced::{Alignment, Element, Length};
-use kafka_explorer_core::Record;
+use kafka_explorer_core::{PartitionBounds, Record};
 
 use crate::app::{App, Message};
-use crate::state::reading::DecoderOption;
+use crate::state::reading::{DecoderOption, bounds_summary, partition_messages};
 use crate::state::{Load, Pane, ReadField, ReadStatus, Reading, StartChoice};
 use crate::virtual_list::{ROW_HEIGHT, visible_range};
 use crate::{format, strings, view};
@@ -33,6 +33,15 @@ const COL_SIZE_W: f32 = 72.0;
 const COL_SPACING: f32 = 8.0;
 /// Width the table's scrollbar takes beside the rows; the header leaves it free.
 const SCROLLBAR_W: f32 = 12.0;
+/// The partitions table's scrollable.
+pub const BOUNDS_TABLE_ID: &str = "partitions-table";
+/// Rows of the partitions table shown at once; more scroll.
+const BOUNDS_ROWS: usize = 6;
+const COL_BOUNDS_PARTITION_W: f32 = 56.0;
+const COL_BOUNDS_NUMBER_W: f32 = 150.0;
+/// Columns, the gaps between them, the row padding and the scrollbar.
+const BOUNDS_TABLE_W: f32 =
+    COL_BOUNDS_PARTITION_W + 3.0 * COL_BOUNDS_NUMBER_W + 3.0 * COL_SPACING + 12.0 + SCROLLBAR_W;
 
 /// A pick-list option: a value with its on-screen label.
 #[derive(Clone, PartialEq)]
@@ -100,7 +109,7 @@ pub fn view<'a>(app: &'a App, r: &'a Reading) -> Element<'a, Message> {
         header(app, r),
         controls(r),
         status_line(r),
-        bounds_line(r),
+        partitions_block(r),
         panes
     ]
     .spacing(6)
@@ -250,12 +259,13 @@ fn status_line(r: &Reading) -> Element<'_, Message> {
     line.into()
 }
 
-/// One line with the low and high offsets of every partition, scrolled
-/// sideways when it is wider than the panel.
-fn bounds_line(r: &Reading) -> Element<'_, Message> {
-    let with_button = |line: &'static str, label: &'static str, on_press: Message| {
+/// The partitions block: a heading with the partition count and the total
+/// messages that opens a table of every partition's first and last offset.
+/// The loading, not-loaded and failed states take the heading's place.
+fn partitions_block(r: &Reading) -> Element<'_, Message> {
+    let with_button = |line: Element<'static, Message>, label: &'static str, on_press: Message| {
         row![
-            text(line).size(SMALL_SIZE).style(text::secondary),
+            line,
             button(text(label).size(SMALL_SIZE))
                 .on_press(on_press)
                 .style(button::secondary)
@@ -265,36 +275,128 @@ fn bounds_line(r: &Reading) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .into()
     };
-    let content = match &r.bounds {
+    let note = |line: &'static str| text(line).size(SMALL_SIZE).style(text::secondary).into();
+    let bounds = match &r.bounds {
         Load::Idle => {
             return with_button(
-                strings::NOT_LOADED,
+                note(strings::NOT_LOADED),
                 strings::REFRESH,
                 Message::RefreshBounds,
             );
         }
         Load::Loading => {
-            return with_button(strings::LOADING, strings::CANCEL, Message::CancelBounds);
+            return with_button(
+                note(strings::LOADING),
+                strings::CANCEL,
+                Message::CancelBounds,
+            );
         }
-        Load::Failed(e) => text(e.as_str()).size(SMALL_SIZE).style(text::danger),
-        Load::Ready(bounds) => {
-            let list: Vec<String> = bounds
-                .iter()
-                .map(|b| format!("{}: {}…{}", b.partition, b.low, b.high))
-                .collect();
-            text(format!("{} {}", strings::BOUNDS, list.join("  ·  ")))
-                .size(SMALL_SIZE)
-                .style(text::secondary)
+        Load::Failed(e) => {
+            return with_button(
+                text(e.clone())
+                    .size(SMALL_SIZE)
+                    .style(text::danger)
+                    .wrapping(Wrapping::None)
+                    .into(),
+                strings::RETRY,
+                Message::RefreshBounds,
+            );
         }
+        Load::Ready(bounds) => bounds,
     };
-    scrollable(content.wrapping(Wrapping::None))
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .scroller_width(4)
-                .spacing(2),
-        ))
-        .width(Length::Fill)
+    let (count, messages) = bounds_summary(bounds);
+    let mark = if r.bounds_open { "▾" } else { "▸" };
+    let heading = button(
+        row![
+            text(mark).size(TEXT_SIZE).style(text::secondary),
+            text(strings::partitions_summary(count, messages))
+                .size(SMALL_SIZE)
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::ToggleBounds)
+    .style(button::text)
+    .padding([2, 4]);
+    if !r.bounds_open {
+        return heading.into();
+    }
+    column![heading, bounds_header_row(), bounds_rows(r, bounds)]
+        .spacing(2)
+        .into()
+}
+
+fn bounds_header_row<'a>() -> Element<'a, Message> {
+    let title = |label: &str, width: f32| number_cell(label.to_string(), width);
+    container(
+        row![
+            title(strings::COL_PARTITION, COL_BOUNDS_PARTITION_W),
+            title(strings::COL_FIRST_OFFSET, COL_BOUNDS_NUMBER_W),
+            title(strings::COL_LAST_OFFSET, COL_BOUNDS_NUMBER_W),
+            title(strings::COL_MESSAGES, COL_BOUNDS_NUMBER_W),
+        ]
+        .spacing(COL_SPACING),
+    )
+    .padding(iced::Padding {
+        top: 4.0,
+        bottom: 4.0,
+        left: 6.0,
+        right: 6.0 + SCROLLBAR_W,
+    })
+    .width(BOUNDS_TABLE_W)
+    .style(container::secondary)
+    .into()
+}
+
+/// The partitions near the viewport of a table at most `BOUNDS_ROWS` rows
+/// tall; spacers keep the content height exact.
+fn bounds_rows<'a>(r: &'a Reading, bounds: &'a [PartitionBounds]) -> Element<'a, Message> {
+    let total = bounds.len();
+    let height = total.min(BOUNDS_ROWS) as f32 * ROW_HEIGHT;
+    let content_h = total as f32 * ROW_HEIGHT;
+    let scroll_y = r
+        .bounds_scroll_y
+        .min((content_h - height).max(0.0))
+        .max(0.0);
+    let range = visible_range(scroll_y, height, total);
+    let above = range.start as f32 * ROW_HEIGHT;
+    let below = (total - range.end) as f32 * ROW_HEIGHT;
+    let content = column![space().height(above)]
+        .extend(bounds[range].iter().map(bounds_row))
+        .push(space().height(below));
+    scrollable(content)
+        .id(Id::new(BOUNDS_TABLE_ID))
+        .spacing(2)
+        .width(BOUNDS_TABLE_W)
+        .height(height)
+        .on_scroll(|v| Message::BoundsScrolled(v.absolute_offset().y))
+        .into()
+}
+
+fn bounds_row(b: &PartitionBounds) -> Element<'_, Message> {
+    let messages = i64::try_from(partition_messages(b)).unwrap_or(i64::MAX);
+    container(
+        row![
+            number_cell(b.partition.to_string(), COL_BOUNDS_PARTITION_W),
+            number_cell(format::thousands(b.low), COL_BOUNDS_NUMBER_W),
+            number_cell(format::thousands(b.high), COL_BOUNDS_NUMBER_W),
+            number_cell(format::thousands(messages), COL_BOUNDS_NUMBER_W),
+        ]
+        .spacing(COL_SPACING)
+        .align_y(Alignment::Center),
+    )
+    .height(ROW_HEIGHT)
+    .padding([0, 6])
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// A right-aligned cell of the partitions table.
+fn number_cell<'a>(content: String, width: f32) -> Element<'a, Message> {
+    container(text(content).size(TEXT_SIZE).wrapping(Wrapping::None))
+        .clip(true)
+        .align_right(width)
         .into()
 }
 

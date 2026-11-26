@@ -39,8 +39,13 @@ fn boot() -> (App, Task<Message>) {
 }
 
 fn main() -> iced::Result {
-    iced::application(boot, App::update, App::view)
+    // No `.theme(..)` in release: Iced then follows the system appearance.
+    let app = iced::application(boot, App::update, App::view)
         .title(strings::APP_TITLE)
-        .window_size((1200.0, 760.0))
-        .run()
+        .window_size((1200.0, 760.0));
+    // Debug builds only: `KAFKA_EXPLORER_DEV_THEME` may force a theme for
+    // captures; unset, `dev::theme` returns `None`, which keeps the system's.
+    #[cfg(debug_assertions)]
+    let app = app.theme(dev::theme);
+    app.run()
 }

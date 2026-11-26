@@ -125,6 +125,10 @@ pub enum Message {
     BoundsLoaded(u64, Result<Vec<PartitionBounds>, Error>),
     RefreshBounds,
     CancelBounds,
+    /// Shows or hides the table of partition bounds.
+    ToggleBounds,
+    /// The partitions table's vertical offset.
+    BoundsScrolled(f32),
     ReadField(ReadField),
     ReadStart,
     ReadMore,
@@ -231,6 +235,8 @@ impl fmt::Debug for Message {
             }
             Message::RefreshBounds => f.write_str("RefreshBounds"),
             Message::CancelBounds => f.write_str("CancelBounds"),
+            Message::ToggleBounds => f.write_str("ToggleBounds"),
+            Message::BoundsScrolled(y) => f.debug_tuple("BoundsScrolled").field(y).finish(),
             Message::ReadField(v) => f.debug_tuple("ReadField").field(v).finish(),
             Message::ReadStart => f.write_str("ReadStart"),
             Message::ReadMore => f.write_str("ReadMore"),
@@ -273,6 +279,7 @@ impl Message {
                 | Message::ProtoDirPicked(_)
                 | Message::SchemasLoaded(..)
                 | Message::BoundsLoaded(..)
+                | Message::BoundsScrolled(_)
                 | Message::ReadEvents(..)
                 | Message::TableScrolled(..)
                 | Message::TreeScrolled(..)
@@ -519,6 +526,14 @@ impl App {
             Message::RefreshBounds => self.load_bounds(),
             Message::CancelBounds => {
                 self.cancel_bounds();
+                Task::none()
+            }
+            Message::ToggleBounds => {
+                self.toggle_bounds();
+                Task::none()
+            }
+            Message::BoundsScrolled(y) => {
+                self.bounds_scrolled(y);
                 Task::none()
             }
             Message::ReadField(field) => {

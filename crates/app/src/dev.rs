@@ -12,6 +12,35 @@ use crate::state::tree::NodeId;
 use crate::state::{DetailMode, DetailTab, ReadField, StartChoice};
 
 pub const DEV_ENV: &str = "KAFKA_EXPLORER_DEV";
+/// `dark` or `light`: the theme to draw with instead of the system's, so both
+/// can be captured whatever the system appearance is.
+pub const THEME_ENV: &str = "KAFKA_EXPLORER_DEV_THEME";
+
+/// The theme named by `KAFKA_EXPLORER_DEV_THEME`, read once. `None` (the
+/// variable unset or unknown) leaves Iced's default, which follows the system
+/// appearance: with no theme from the program, `iced_winit` draws with
+/// `Theme::default(system mode)` and replaces it on `ThemeChanged`.
+pub fn theme(_app: &crate::app::App) -> Option<iced::Theme> {
+    static THEME: std::sync::OnceLock<Option<iced::Theme>> = std::sync::OnceLock::new();
+    THEME
+        .get_or_init(|| {
+            let name = std::env::var(THEME_ENV).ok()?;
+            let theme = parse_theme(&name);
+            if theme.is_none() {
+                eprintln!("{THEME_ENV}: expected dark or light, ignored: {name}");
+            }
+            theme
+        })
+        .clone()
+}
+
+fn parse_theme(name: &str) -> Option<iced::Theme> {
+    match name.trim() {
+        "dark" => Some(iced::Theme::Dark),
+        "light" => Some(iced::Theme::Light),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
@@ -37,6 +66,8 @@ pub enum Step {
     CancelBounds,
     /// «Отмена» beside the loading group lag.
     CancelLag,
+    /// A click on the partitions heading: opens or closes the table.
+    ToggleBounds,
     Read,
     More,
     Stop,
@@ -92,6 +123,7 @@ fn parse_step(step: &str) -> Option<Step> {
         "cancel-lists" => named(Step::CancelLists),
         "cancel-bounds" if arg.is_empty() => Some(Step::CancelBounds),
         "cancel-lag" if arg.is_empty() => Some(Step::CancelLag),
+        "toggle-bounds" if arg.is_empty() => Some(Step::ToggleBounds),
         "read" if arg.is_empty() => Some(Step::Read),
         "more" if arg.is_empty() => Some(Step::More),
         "stop" if arg.is_empty() => Some(Step::Stop),
@@ -188,6 +220,7 @@ fn step_task(step: Step) -> Task<Message> {
         Step::CancelLists(p) => Task::done(Message::CancelLists(p)),
         Step::CancelBounds => Task::done(Message::CancelBounds),
         Step::CancelLag => Task::done(Message::CancelLag),
+        Step::ToggleBounds => Task::done(Message::ToggleBounds),
         Step::Read => Task::done(Message::ReadStart),
         Step::More => Task::done(Message::ReadMore),
         Step::Stop => Task::done(Message::ReadStop),
@@ -308,6 +341,22 @@ mod tests {
                 Err("cancel-bounds:x".into()),
                 Err("cancel-lag:x".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn parses_theme_names() {
+        assert_eq!(parse_theme("dark"), Some(iced::Theme::Dark));
+        assert_eq!(parse_theme(" light "), Some(iced::Theme::Light));
+        assert_eq!(parse_theme("Dark"), None);
+        assert_eq!(parse_theme(""), None);
+    }
+
+    #[test]
+    fn parses_toggle_bounds() {
+        assert_eq!(
+            parse("toggle-bounds;toggle-bounds:x"),
+            vec![Ok(Step::ToggleBounds), Err("toggle-bounds:x".into())]
         );
     }
 

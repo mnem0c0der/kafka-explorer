@@ -333,11 +333,18 @@ pub fn parse_timestamp(text: &str) -> Option<i64> {
 
 /// A whole number with a thin space (U+2009) between groups of three digits.
 pub fn thousands(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    let mut out = String::new();
     if n < 0 {
         out.push('-');
     }
+    out.push_str(&thousands_unsigned(n.unsigned_abs()));
+    out
+}
+
+/// As `thousands`, for a count that may exceed `i64::MAX` (a sum over partitions).
+pub fn thousands_unsigned(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 * 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i) % 3 == 0 {
             out.push('\u{2009}');
@@ -523,6 +530,11 @@ mod tests {
         assert_eq!(
             thousands(i64::MIN),
             "-9\u{2009}223\u{2009}372\u{2009}036\u{2009}854\u{2009}775\u{2009}808"
+        );
+        assert_eq!(thousands_unsigned(0), "0");
+        assert_eq!(
+            thousands_unsigned(u64::MAX),
+            "18\u{2009}446\u{2009}744\u{2009}073\u{2009}709\u{2009}551\u{2009}615"
         );
     }
 }
