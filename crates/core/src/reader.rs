@@ -172,6 +172,8 @@ struct PartitionState {
 struct Reader {
     consumer: BaseConsumer,
     topic: String,
+    /// Режим слежения: дочитанные партиции остаются назначенными.
+    follow: bool,
     scan: Scan,
 }
 
@@ -186,44 +188,66 @@ struct Scan {
 struct Stop;
 
 impl Reader {
-    /// Создаёт потребителя, вычисляет границы и назначает недочитанные партиции.
+    /// Создаёт потребителя, вычисляет границы и начальные позиции и назначает партиции:
+    /// недочитанные, а в режиме слежения — все.
     fn open(cluster: &Cluster, req: &ReadRequest) -> Result<Reader> {
-        if !matches!(req.start, StartAt::Beginning | StartAt::Positions(_)) {
-            return Err(Error::Other {
-                detail: "not implemented".into(),
-            });
-        }
         let consumer = cluster.consumer(
             READER_GROUP,
             &[
                 ("queued.max.messages.kbytes", "8192"),
                 ("queued.min.messages", "1000"),
+                // Конец партиции виден и тогда, когда последние смещения — не записи
+                // (маркеры транзакций, отменённые пакеты).
+                ("enable.partition.eof", "true"),
+                // Позиция ниже начала журнала продолжается с нового начала.
+                ("auto.offset.reset", "earliest"),
             ],
         )?;
         let topic = req.topic.as_str();
         let ids = partition_ids(&consumer, topic)?;
-        let ids = match req.partitions {
-            Partitions::All => ids,
-            Partitions::One(p) if ids.contains(&p) => vec![p],
-            Partitions::One(p) => {
+        let wanted = match (&req.start, &req.partitions) {
+            (StartAt::Offset { partition, .. }, _) | (_, Partitions::One(partition)) => {
+                Some(*partition)
+            }
+            (_, Partitions::All) => None,
+        };
+        let ids = match wanted {
+            None => ids,
+            Some(p) if ids.contains(&p) => vec![p],
+            Some(p) => {
                 return Err(Error::NotFound {
                     what: format!("партиция {p} топика {topic}"),
                 });
             }
         };
+        let mut bounds = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let (low, high) = consumer.fetch_watermarks(topic, id, OP_TIMEOUT)?;
+            bounds.push((id, low, high));
+        }
+        let by_time = match req.start {
+            StartAt::Timestamp(ms) if ms > 0 => Some(offsets_for_time(&consumer, topic, &ids, ms)?),
+            _ => None,
+        };
         let mut parts = Vec::with_capacity(ids.len());
         let mut assignment = TopicPartitionList::new();
-        for id in ids {
-            let (low, high) = consumer.fetch_watermarks(topic, id, OP_TIMEOUT)?;
+        for (id, low, high) in bounds {
             let start = match &req.start {
-                StartAt::Positions(v) => v
-                    .iter()
-                    .find(|(p, _)| *p == id)
-                    .map_or(high, |&(_, o)| o.clamp(low, high)),
-                _ => low,
-            };
+                StartAt::Beginning => low,
+                StartAt::LastN(n) => high.saturating_sub(i64::try_from(*n).unwrap_or(i64::MAX)),
+                StartAt::Offset { offset, .. } => *offset,
+                // Время не больше нуля — с начала; партиция без смещения — с конца.
+                StartAt::Timestamp(_) => by_time.as_ref().map_or(low, |found| {
+                    found
+                        .iter()
+                        .find(|(p, _)| *p == id)
+                        .map_or(high, |&(_, o)| o)
+                }),
+                StartAt::Positions(v) => v.iter().find(|(p, _)| *p == id).map_or(high, |&(_, o)| o),
+            }
+            .clamp(low, high);
             let done = start >= high;
-            if !done {
+            if req.follow || !done {
                 assignment.add_partition_offset(topic, id, Offset::Offset(start))?;
             }
             parts.push(PartitionState {
@@ -239,6 +263,7 @@ impl Reader {
         Ok(Reader {
             consumer,
             topic: req.topic.clone(),
+            follow: req.follow,
             scan: Scan {
                 parts,
                 scanned: 0,
@@ -254,7 +279,8 @@ impl Reader {
     }
 
     /// Читает до последнего события (`PageEnd`, `Finished`, `Error`) и возвращает его;
-    /// `Err(Stop)` — получатель уничтожен.
+    /// `Err(Stop)` — получатель уничтожен. В режиме слежения после `CaughtUp`
+    /// ограничения страницы и бездействия снимаются и чтение идёт до остановки.
     fn pump(
         &mut self,
         req: &ReadRequest,
@@ -262,32 +288,49 @@ impl Reader {
         tx: &mpsc::Sender<ReadEvent>,
     ) -> std::result::Result<ReadEvent, Stop> {
         let filter = req.filter.as_deref().filter(|f| !f.trim().is_empty());
+        let page_size = req.page_size.max(1) as u64;
+        let mut caught_up = false;
         let mut last_message = Instant::now();
         loop {
-            let scan = &self.scan;
-            if scan.parts.iter().all(|p| p.done) {
-                return Ok(ReadEvent::Finished {
-                    scanned: scan.scanned,
-                    matched: scan.matched,
-                });
-            }
-            if scan.matched >= req.page_size as u64 {
-                return Ok(scan.page_end());
+            if !caught_up {
+                let scan = &self.scan;
+                if scan.parts.iter().all(|p| p.done) {
+                    if !self.follow {
+                        return Ok(ReadEvent::Finished {
+                            scanned: scan.scanned,
+                            matched: scan.matched,
+                        });
+                    }
+                    send(tx, ReadEvent::CaughtUp)?;
+                    caught_up = true;
+                    continue;
+                }
+                if scan.matched >= page_size {
+                    return Ok(scan.page_end());
+                }
             }
             if tx.is_closed() {
                 return Err(Stop);
             }
             match self.consumer.poll(POLL_INTERVAL) {
-                None | Some(Err(KafkaError::PartitionEOF(_))) => {
-                    if last_message.elapsed() >= OP_TIMEOUT {
+                None => {
+                    if !caught_up && last_message.elapsed() >= OP_TIMEOUT {
                         let detail = format!("нет сообщений {} с", OP_TIMEOUT.as_secs());
                         return Ok(ReadEvent::Error(Error::Timeout { detail }));
+                    }
+                }
+                Some(Err(KafkaError::PartitionEOF(id))) => {
+                    // Граница снята до начала чтения: конец партиции означает, что она достигнута.
+                    if self.scan.reached_end(id)
+                        && let Err(e) = self.finish(id)
+                    {
+                        return Ok(ReadEvent::Error(e.into()));
                     }
                 }
                 Some(Err(e)) => return Ok(ReadEvent::Error(e.into())),
                 Some(Ok(message)) => {
                     last_message = Instant::now();
-                    let Some(taken) = self.scan.take(&message, filter, decoder) else {
+                    let Some(taken) = self.scan.take(&message, filter, decoder, self.follow) else {
                         continue;
                     };
                     drop(message);
@@ -295,7 +338,7 @@ impl Reader {
                         send(tx, ReadEvent::Record(record))?;
                     }
                     if let Some(id) = taken.finished
-                        && let Err(e) = self.unassign(id)
+                        && let Err(e) = self.finish(id)
                     {
                         return Ok(ReadEvent::Error(e.into()));
                     }
@@ -313,30 +356,70 @@ impl Reader {
         }
     }
 
-    /// Снимает дочитанную партицию с назначения.
-    fn unassign(&self, id: i32) -> rdkafka::error::KafkaResult<()> {
+    /// Дочитанная партиция снимается с назначения; в режиме слежения остаётся.
+    fn finish(&self, id: i32) -> rdkafka::error::KafkaResult<()> {
+        if self.follow {
+            return Ok(());
+        }
         let mut tpl = TopicPartitionList::new();
         tpl.add_partition(&self.topic, id);
+        // Для потребителя без подписки (протокол перебалансировки NONE) librdkafka
+        // допускает incremental_unassign вне обработчика перебалансировки.
         self.consumer.incremental_unassign(&tpl)
     }
 }
 
+/// Первое смещение с временем не раньше `ms` для каждой партиции, где оно есть.
+fn offsets_for_time(
+    consumer: &BaseConsumer,
+    topic: &str,
+    ids: &[i32],
+    ms: i64,
+) -> Result<Vec<(i32, i64)>> {
+    let mut query = TopicPartitionList::new();
+    for &id in ids {
+        query.add_partition_offset(topic, id, Offset::Offset(ms))?;
+    }
+    let found = consumer.offsets_for_times(query, OP_TIMEOUT)?;
+    Ok(found
+        .elements_for_topic(topic)
+        .iter()
+        .filter_map(|e| match (e.error(), e.offset()) {
+            (Ok(()), Offset::Offset(o)) => Some((e.partition(), o)),
+            _ => None,
+        })
+        .collect())
+}
+
 impl Scan {
-    /// Учитывает сообщение недочитанной партиции запроса; прочие пропускаются.
+    /// Отмечает конец партиции; `true`, если она дочитана только сейчас.
+    fn reached_end(&mut self, id: i32) -> bool {
+        match self.parts.iter_mut().find(|p| p.id == id && !p.done) {
+            Some(part) => {
+                part.done = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Учитывает сообщение партиции запроса (в режиме слежения — любой, иначе —
+    /// недочитанной); прочие пропускаются.
     fn take(
         &mut self,
         message: &BorrowedMessage<'_>,
         filter: Option<&str>,
         decoder: &Decoder,
+        follow: bool,
     ) -> Option<Taken> {
         let part = self
             .parts
             .iter_mut()
-            .find(|p| p.id == message.partition() && !p.done)?;
+            .find(|p| p.id == message.partition() && (follow || !p.done))?;
         self.scanned += 1;
         part.next = message.offset() + 1;
-        part.done = part.next >= part.end;
-        let finished = part.done.then_some(part.id);
+        let finished = (!part.done && part.next >= part.end).then_some(part.id);
+        part.done |= finished.is_some();
         let key = message.key();
         let payload = message.payload();
         let value = decoder.decode(payload);
@@ -378,11 +461,7 @@ impl Scan {
 
     fn page_end(&self) -> ReadEvent {
         ReadEvent::PageEnd {
-            next: self
-                .parts
-                .iter()
-                .map(|p| (p.id, if p.done { p.end } else { p.next }))
-                .collect(),
+            next: self.parts.iter().map(|p| (p.id, p.next)).collect(),
             scanned: self.scanned,
             matched: self.matched,
         }

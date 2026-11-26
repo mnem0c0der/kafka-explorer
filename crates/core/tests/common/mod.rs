@@ -2,11 +2,14 @@
 //! разрешены продюсер, `AdminClient` и фиксация смещений.
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kafka_explorer_core::{Cluster, Profile, ReadEvent, Record, Security};
+use prost_reflect::prost::Message;
+use prost_reflect::{DescriptorPool, DynamicMessage};
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
@@ -126,6 +129,90 @@ pub fn flush() {
     producer()
         .flush(Duration::from_secs(10))
         .expect("flush продюсера");
+}
+
+/// Пишет значения в партицию одной зафиксированной транзакцией: последним
+/// смещением партиции становится маркер фиксации, а не запись.
+pub fn produce_transactional(topic: &str, partition: i32, values: &[&[u8]]) {
+    let mut c = base_config();
+    c.set("transactional.id", unique("tx"));
+    let p: BaseProducer = c.create().unwrap();
+    let timeout = Duration::from_secs(10);
+    p.init_transactions(timeout).expect("init_transactions");
+    p.begin_transaction().expect("begin_transaction");
+    for v in values {
+        let record: BaseRecord<[u8], [u8]> = BaseRecord::to(topic).partition(partition).payload(v);
+        p.send(record).map_err(|(e, _)| e).expect("send");
+    }
+    p.commit_transaction(timeout).expect("commit_transaction");
+}
+
+/// Удаляет записи партиции ниже `before`: начало журнала сдвигается.
+pub async fn delete_records(topic: &str, partition: i32, before: i64) {
+    let admin: AdminClient<DefaultClientContext> = base_config().create().unwrap();
+    let mut tpl = TopicPartitionList::new();
+    tpl.add_partition_offset(topic, partition, Offset::Offset(before))
+        .unwrap();
+    let opts = AdminOptions::new().request_timeout(Some(Duration::from_secs(10)));
+    let result = admin
+        .delete_records(&tpl, &opts)
+        .await
+        .expect("delete_records");
+    for e in result.elements() {
+        e.error().expect("delete_records партиции");
+    }
+}
+
+/// Топик с одной партицией и 100 сообщениями: `alpha-{i}` для чётных `i`,
+/// `BETA-{i}` для нечётных, время `base + 1000 * (i + 1)`. Возвращает `base`.
+pub async fn seed_100(topic: &str) -> i64 {
+    create_topic(topic, 1).await;
+    let base = now_ms() - 200_000;
+    for i in 0..100i64 {
+        let value = if i % 2 == 0 {
+            format!("alpha-{i}")
+        } else {
+            format!("BETA-{i}")
+        };
+        produce(
+            topic,
+            0,
+            None,
+            Some(value.as_bytes()),
+            Some(base + 1000 * (i + 1)),
+        );
+    }
+    flush();
+    base
+}
+
+pub fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// Топик с одной партицией и тремя `shop.v1.Order` с `customer` = `user-1..3`.
+pub async fn seed_orders(topic: &str) {
+    create_topic(topic, 1).await;
+    let mut compiler = protox::Compiler::new([fixtures().join("proto")]).unwrap();
+    compiler.include_imports(true);
+    compiler
+        .open_files(["shop/order.proto"])
+        .expect("компиляция fixtures/proto");
+    let pool: DescriptorPool = compiler.descriptor_pool();
+    let desc = pool.get_message_by_name("shop.v1.Order").unwrap();
+    for i in 1..=3 {
+        let json = format!(
+            r#"{{"id":{i},"customer":"user-{i}","status":"STATUS_PAID",
+              "total":{{"currency":"RUB","units":{}}}}}"#,
+            100 * i
+        );
+        let mut de = serde_json::Deserializer::from_str(&json);
+        let bytes = DynamicMessage::deserialize(desc.clone(), &mut de)
+            .unwrap()
+            .encode_to_vec();
+        produce(topic, 0, None, Some(&bytes), None);
+    }
+    flush();
 }
 
 pub fn commit(group: &str, topic: &str, offsets: &[(i32, i64)]) {
