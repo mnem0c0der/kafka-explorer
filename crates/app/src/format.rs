@@ -272,6 +272,22 @@ pub fn parse_timestamp(text: &str) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
+/// A whole number with a thin space (U+2009) between groups of three digits.
+pub fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if n < 0 {
+        out.push('-');
+    }
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('\u{2009}');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +450,17 @@ mod tests {
         assert_eq!(timestamp(Some(i64::MIN)), "—");
         assert_eq!(parse_timestamp(""), None);
         assert_eq!(parse_timestamp("2026-13-40 10:00"), None);
+    }
+    #[test]
+    fn thousands_groups_digits_with_thin_spaces() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1\u{2009}000");
+        assert_eq!(thousands(1234567), "1\u{2009}234\u{2009}567");
+        assert_eq!(thousands(-12345), "-12\u{2009}345");
+        assert_eq!(
+            thousands(i64::MIN),
+            "-9\u{2009}223\u{2009}372\u{2009}036\u{2009}854\u{2009}775\u{2009}808"
+        );
     }
 }

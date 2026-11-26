@@ -9,14 +9,14 @@ use iced::task::Handle;
 use iced::widget::{column, combo_box, container, pane_grid, row, rule, text, text_editor};
 use iced::{Element, Length, Task};
 use kafka_explorer_core::{
-    Cluster, DecoderChoice, Error, GroupSummary, PartitionBounds, ReadEvent, SchemaSet,
-    SecretStore, Security, Settings, TopicSummary,
+    Cluster, DecoderChoice, Error, GroupSummary, PartitionBounds, PartitionLag, ReadEvent,
+    SchemaSet, SecretStore, Security, Settings, TopicSummary,
 };
 
 use crate::state::reading::{DecoderOption, decoder_options};
 use crate::state::{
-    ClusterState, Connection, DetailTab, FormField, ListKind, Load, Masked, Pane, ProfileForm,
-    ReadField, Reading, Selection,
+    ClusterState, Connection, DetailTab, FormField, GroupView, ListKind, Load, Masked, Pane,
+    ProfileForm, ReadField, Reading, Selection,
 };
 use crate::{strings, view};
 
@@ -42,6 +42,10 @@ pub struct App {
     pub(crate) form_test: Option<Handle>,
     /// The reading panel of the selected topic.
     pub reading: Option<Reading>,
+    /// The consumer group screen; never open together with `reading`.
+    pub group_view: Option<GroupView>,
+    /// The running lag request of `group_view`.
+    pub(crate) lag_handle: Option<Handle>,
     /// The running read of `reading`.
     pub read_handle: Option<Handle>,
     /// The running load of `reading`'s partition bounds.
@@ -103,6 +107,11 @@ pub enum Message {
     DecoderChosen(DecoderChoice),
     /// The message table's vertical offset and viewport height.
     TableScrolled(f32, f32),
+    /// The lag of the group view's request with this id.
+    LagLoaded(u64, Result<Vec<PartitionLag>, Error>),
+    RefreshLag,
+    /// The lag table's vertical offset.
+    LagScrolled(f32),
     /// The split between the table and the detail view was dragged.
     PaneResized(pane_grid::ResizeEvent),
 }
@@ -167,6 +176,9 @@ impl fmt::Debug for Message {
                 f.debug_tuple("TableScrolled").field(y).field(h).finish()
             }
             Message::PaneResized(e) => f.debug_tuple("PaneResized").field(e).finish(),
+            Message::LagLoaded(id, r) => f.debug_tuple("LagLoaded").field(id).field(r).finish(),
+            Message::RefreshLag => f.write_str("RefreshLag"),
+            Message::LagScrolled(y) => f.debug_tuple("LagScrolled").field(y).finish(),
         }
     }
 }
@@ -185,6 +197,8 @@ impl Message {
                 | Message::BoundsLoaded(..)
                 | Message::ReadEvents(..)
                 | Message::TableScrolled(..)
+                | Message::LagLoaded(..)
+                | Message::LagScrolled(_)
         )
     }
 }
@@ -221,6 +235,8 @@ impl App {
             pending: HashMap::new(),
             form_test: None,
             reading: None,
+            group_view: None,
+            lag_handle: None,
             read_handle: None,
             bounds_task: None,
             run_counter: 0,
@@ -280,6 +296,7 @@ impl App {
                 if self.selection.profile() == Some(name.as_str()) {
                     self.selection = Selection::None;
                     self.close_reading();
+                    self.close_group_view();
                 }
                 Task::none()
             }
@@ -309,11 +326,7 @@ impl App {
                 Task::none()
             }
             Message::SelectTopic(profile, topic) => self.open_topic(profile, topic),
-            Message::SelectGroup(profile, group) => {
-                self.close_reading();
-                self.selection = Selection::Group { profile, group };
-                Task::none()
-            }
+            Message::SelectGroup(profile, group) => self.open_group(profile, group),
             Message::ListScrolled(name, kind, offset) => {
                 if let Some(c) = self.clusters.get_mut(&name) {
                     match kind {
@@ -436,14 +449,24 @@ impl App {
                 self.panes.resize(split, ratio);
                 Task::none()
             }
+            Message::LagLoaded(id, result) => {
+                self.lag_loaded(id, result);
+                Task::none()
+            }
+            Message::RefreshLag => self.refresh_lag(),
+            Message::LagScrolled(y) => {
+                self.lag_scrolled(y);
+                Task::none()
+            }
         }
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let right: Element<'_, Message> = match (&self.form, &self.reading) {
-            (Some(form), _) => view::profile_form::view(self, form),
-            (None, Some(reading)) => view::messages::view(self, reading),
-            (None, None) => container(text(strings::NOTHING_SELECTED))
+        let right: Element<'_, Message> = match (&self.form, &self.reading, &self.group_view) {
+            (Some(form), ..) => view::profile_form::view(self, form),
+            (None, Some(reading), _) => view::messages::view(self, reading),
+            (None, None, Some(group)) => view::groups::view(self, group),
+            (None, None, None) => container(text(strings::NOTHING_SELECTED))
                 .center(Length::Fill)
                 .into(),
         };
@@ -572,6 +595,7 @@ impl App {
         if self.selection.profile() == Some(name) {
             self.selection = Selection::None;
             self.close_reading();
+            self.close_group_view();
         }
     }
 

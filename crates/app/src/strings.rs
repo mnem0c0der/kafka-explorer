@@ -135,3 +135,12 @@ pub const NO_RECORD_SELECTED: &str = "Выберите сообщение в т�
 /// Shown above a detail text (value, key or headers) cut at `state::reading::DETAIL_MAX_BYTES`.
 pub const DETAIL_TRUNCATED: &str =
     "Показаны первые 64 КиБ: текст длиннее и обрезан только здесь, в окне просмотра.";
+
+pub const GROUP_STATE: &str = "Состояние:";
+pub const GROUP_MEMBERS: &str = "участников:";
+pub const TOTAL_LAG: &str = "Суммарное отставание";
+pub const GROUP_NO_OFFSETS: &str = "У группы нет зафиксированных смещений";
+pub const COL_TOPIC: &str = "Топик";
+pub const COL_COMMITTED: &str = "Зафиксировано";
+pub const COL_END: &str = "Конец";
+pub const COL_LAG: &str = "Отставание";

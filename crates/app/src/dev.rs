@@ -21,6 +21,7 @@ pub enum Step {
     EditProfile(String),
     SelectTopic { profile: String, topic: String },
     SelectGroup { profile: String, group: String },
+    RefreshLag,
     Read,
     More,
     Stop,
@@ -57,6 +58,7 @@ fn parse_step(step: &str) -> Option<Step> {
         "edit-profile" => named(Step::EditProfile),
         "select-topic" => pair().map(|(profile, topic)| Step::SelectTopic { profile, topic }),
         "select-group" => pair().map(|(profile, group)| Step::SelectGroup { profile, group }),
+        "refresh-lag" if arg.is_empty() => Some(Step::RefreshLag),
         "read" if arg.is_empty() => Some(Step::Read),
         "more" if arg.is_empty() => Some(Step::More),
         "stop" if arg.is_empty() => Some(Step::Stop),
@@ -138,6 +140,7 @@ fn step_task(step: Step) -> Task<Message> {
         Step::EditProfile(p) => Task::done(Message::EditProfile(p)),
         Step::SelectTopic { profile, topic } => Task::done(Message::SelectTopic(profile, topic)),
         Step::SelectGroup { profile, group } => Task::done(Message::SelectGroup(profile, group)),
+        Step::RefreshLag => Task::done(Message::RefreshLag),
         Step::Read => Task::done(Message::ReadStart),
         Step::More => Task::done(Message::ReadMore),
         Step::Stop => Task::done(Message::ReadStop),
@@ -168,7 +171,7 @@ mod tests {
     fn parses_known_steps_in_order() {
         let steps = parse(
             "connect:local; wait:3000;toggle:local;new-profile;edit-profile:stage;\
-             select-topic:local/orders;select-group:local/billing/v2;",
+             select-topic:local/orders;select-group:local/billing/v2;refresh-lag;",
         );
         assert_eq!(
             steps,
@@ -186,6 +189,7 @@ mod tests {
                     profile: "local".into(),
                     group: "billing/v2".into()
                 }),
+                Ok(Step::RefreshLag),
             ]
         );
     }
@@ -238,10 +242,11 @@ mod tests {
     fn malformed_reading_steps_are_returned_as_written() {
         assert_eq!(
             parse(
-                "read:x;start:later;partition:two;follow:yes;decoder;decoder:;select-record:1;select-record:a/2;tab:body"
+                "read:x;refresh-lag:now;start:later;partition:two;follow:yes;decoder;decoder:;select-record:1;select-record:a/2;tab:body"
             ),
             vec![
                 Err("read:x".into()),
+                Err("refresh-lag:now".into()),
                 Err("start:later".into()),
                 Err("partition:two".into()),
                 Err("follow:yes".into()),

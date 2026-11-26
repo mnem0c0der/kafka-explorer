@@ -408,7 +408,7 @@ pub fn decoder_options(schemas: &SchemaSet) -> combo_box::State<DecoderOption> {
 
 impl App {
     /// The cluster of a connected profile.
-    fn cluster_of(&self, profile: &str) -> Option<kafka_explorer_core::Cluster> {
+    pub(crate) fn cluster_of(&self, profile: &str) -> Option<kafka_explorer_core::Cluster> {
         match &self.clusters.get(profile)?.connection {
             Connection::Connected(c) => Some(c.clone()),
             _ => None,
@@ -429,7 +429,7 @@ impl App {
     }
 
     /// A run id never used before in this app, across topics and panels.
-    fn next_run_id(&mut self) -> u64 {
+    pub(crate) fn next_run_id(&mut self) -> u64 {
         self.run_counter += 1;
         self.run_counter
     }
@@ -445,6 +445,7 @@ impl App {
 
     /// Opens the panel for `topic` with its saved decoder and loads its bounds.
     pub(crate) fn open_topic(&mut self, profile: String, topic: String) -> Task<Message> {
+        self.close_group_view();
         self.selection = Selection::Topic {
             profile: profile.clone(),
             topic: topic.clone(),
