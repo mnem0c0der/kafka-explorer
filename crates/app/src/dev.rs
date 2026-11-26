@@ -8,7 +8,8 @@ use iced::Task;
 use kafka_explorer_core::DecoderChoice;
 
 use crate::app::Message;
-use crate::state::{DetailTab, ReadField, StartChoice};
+use crate::state::tree::NodeId;
+use crate::state::{DetailMode, DetailTab, ReadField, StartChoice};
 
 pub const DEV_ENV: &str = "KAFKA_EXPLORER_DEV";
 
@@ -48,6 +49,15 @@ pub enum Step {
     Tab(DetailTab),
     /// «Копировать целиком».
     CopyDetail,
+    /// «Дерево» / «Текст».
+    Mode(DetailMode),
+    /// A click on the tree row of this node.
+    TreeToggle(NodeId),
+    TreeExpandAll,
+    TreeCollapseAll,
+    /// The pager's buttons: the page index from zero, as `Message::DetailPage`
+    /// (`page:1` shows «Страница 2»).
+    Page(usize),
 }
 
 /// Parses a script; each step is either understood or returned as written.
@@ -128,6 +138,15 @@ fn parse_step(step: &str) -> Option<Step> {
             })
         }
         "copy-detail" if arg.is_empty() => Some(Step::CopyDetail),
+        "mode" => match arg {
+            "tree" => Some(Step::Mode(DetailMode::Tree)),
+            "text" => Some(Step::Mode(DetailMode::Text)),
+            _ => None,
+        },
+        "tree-toggle" => arg.parse().ok().map(Step::TreeToggle),
+        "tree-expand-all" if arg.is_empty() => Some(Step::TreeExpandAll),
+        "tree-collapse-all" if arg.is_empty() => Some(Step::TreeCollapseAll),
+        "page" => arg.parse().ok().map(Step::Page),
         "tab" => match arg {
             "value" => Some(Step::Tab(DetailTab::Value)),
             "key" => Some(Step::Tab(DetailTab::Key)),
@@ -179,6 +198,11 @@ fn step_task(step: Step) -> Task<Message> {
         }
         Step::Tab(tab) => Task::done(Message::DetailTab(tab)),
         Step::CopyDetail => Task::done(Message::CopyDetail),
+        Step::Mode(mode) => Task::done(Message::DetailMode(mode)),
+        Step::TreeToggle(id) => Task::done(Message::TreeToggle(id)),
+        Step::TreeExpandAll => Task::done(Message::TreeExpandAll),
+        Step::TreeCollapseAll => Task::done(Message::TreeCollapseAll),
+        Step::Page(index) => Task::done(Message::DetailPage(index)),
     }
 }
 
@@ -292,6 +316,33 @@ mod tests {
         assert_eq!(
             parse("copy-detail;copy-detail:x"),
             vec![Ok(Step::CopyDetail), Err("copy-detail:x".into())]
+        );
+    }
+
+    #[test]
+    fn parses_detail_view_steps() {
+        assert_eq!(
+            parse(
+                "mode:tree;mode:text;tree-toggle:7;tree-expand-all;tree-collapse-all;page:0;page:3;\
+                 mode:graph;mode;tree-toggle:x;tree-toggle;tree-expand-all:1;tree-collapse-all:1;page:-1;page"
+            ),
+            vec![
+                Ok(Step::Mode(DetailMode::Tree)),
+                Ok(Step::Mode(DetailMode::Text)),
+                Ok(Step::TreeToggle(7)),
+                Ok(Step::TreeExpandAll),
+                Ok(Step::TreeCollapseAll),
+                Ok(Step::Page(0)),
+                Ok(Step::Page(3)),
+                Err("mode:graph".into()),
+                Err("mode".into()),
+                Err("tree-toggle:x".into()),
+                Err("tree-toggle".into()),
+                Err("tree-expand-all:1".into()),
+                Err("tree-collapse-all:1".into()),
+                Err("page:-1".into()),
+                Err("page".into()),
+            ]
         );
     }
 

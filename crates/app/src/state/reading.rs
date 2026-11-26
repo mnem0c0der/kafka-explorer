@@ -12,6 +12,8 @@ use kafka_explorer_core::{
     Window,
 };
 
+pub use super::detail::DetailMode;
+use super::tree::Tree;
 use super::{Connection, Load, Selection};
 use crate::app::{App, Message};
 use crate::{format, strings};
@@ -26,7 +28,7 @@ const BATCH_WINDOW: Duration = Duration::from_millis(50);
 const BATCH_MAX: usize = 5_000;
 /// Default of the "last N" field.
 const DEFAULT_LAST_N: &str = "100";
-/// Most text the detail view holds; a longer value is cut in the view only.
+/// The page size of the detail text: a longer text is shown a page at a time.
 /// The editor lays out its whole text when it is created: 64 KiB take about
 /// 50 ms in a release build, 256 KiB about 200 ms (measured with
 /// `text_editor::Content::with_text`).
@@ -101,10 +103,19 @@ pub struct Reading {
     pub page_base: (u64, u64),
     /// Vertical offset of the message table, for `visible_range`.
     pub scroll_y: f32,
-    /// The detail view's text for the selected record and tab (read-only editor).
+    /// The detail view's text page for the selected record and tab (read-only
+    /// editor); empty while the tree is shown.
     pub detail: text_editor::Content,
-    /// The detail text was cut at `DETAIL_MAX_BYTES`.
-    pub detail_cut: bool,
+    /// The page of the detail text shown, from zero.
+    pub page_index: usize,
+    /// Another page follows the one shown.
+    pub page_has_more: bool,
+    /// The field tree of the selected record's value, when it is JSON-shaped.
+    pub tree: Option<Tree>,
+    /// The chosen view of a JSON value; see `detail_mode` for the one shown.
+    pub mode: DetailMode,
+    /// Vertical offset of the tree, for `visible_range`.
+    pub tree_scroll_y: f32,
 }
 
 impl Reading {
@@ -136,7 +147,11 @@ impl Reading {
             page_base: (0, 0),
             scroll_y: 0.0,
             detail: text_editor::Content::new(),
-            detail_cut: false,
+            page_index: 0,
+            page_has_more: false,
+            tree: None,
+            mode: DetailMode::Tree,
+            tree_scroll_y: 0.0,
         }
     }
 
@@ -213,7 +228,7 @@ impl Reading {
                         && self.window.find(p, o).is_none()
                     {
                         self.selected = None;
-                        self.refresh_detail();
+                        self.selection_changed();
                     }
                 }
             }
@@ -275,86 +290,8 @@ impl Reading {
         (self.scanned, self.matched, self.evicted) = (0, 0, 0);
         self.page_base = (0, 0);
         self.scroll_y = 0.0;
-        self.refresh_detail();
+        self.selection_changed();
     }
-
-    /// The whole text of the selected record's current tab, uncut (for
-    /// «Копировать целиком»); built only when asked for.
-    pub fn full_detail_text(&self) -> Option<String> {
-        let r = self.selected_record()?;
-        Some(match self.tab {
-            DetailTab::Value => format::detail_text(&r.value),
-            DetailTab::Key => format::key_text_capped(r.key.as_deref(), usize::MAX).0,
-            DetailTab::Headers => headers_text(&r.headers, usize::MAX).0,
-        })
-    }
-
-    /// Rebuilds the detail text for the selected record and tab.
-    fn refresh_detail(&mut self) {
-        let (text, cut) = match self.selected_record() {
-            None => (String::new(), false),
-            Some(r) => match self.tab {
-                DetailTab::Value => format::detail_text_capped(&r.value, DETAIL_MAX_BYTES),
-                DetailTab::Key => {
-                    let (text, cut) = format::key_text_capped(r.key.as_deref(), DETAIL_MAX_BYTES);
-                    format::cut_at(text, DETAIL_MAX_BYTES, cut)
-                }
-                DetailTab::Headers => headers_text(&r.headers, DETAIL_MAX_BYTES),
-            },
-        };
-        self.detail = text_editor::Content::with_text(&text);
-        self.detail_cut = cut;
-    }
-}
-
-/// Longest header name shown, in characters; longer names are cut.
-const HEADER_NAME_CHARS: usize = 256;
-
-/// Width of the name column of the headers table, in characters.
-fn header_name_width(headers: &[(String, Vec<u8>)]) -> usize {
-    headers
-        .iter()
-        .map(|(k, _)| k.chars().count().min(HEADER_NAME_CHARS))
-        .chain(std::iter::once(strings::HEADER_NAME.chars().count()))
-        .max()
-        .unwrap_or(0)
-}
-
-/// Headers as two aligned columns, name then value (as `key_text_capped`), at most
-/// `max_bytes` long, and whether something was cut. Each value is formatted
-/// only up to the room left, so a huge header costs no more than a small one.
-fn headers_text(headers: &[(String, Vec<u8>)], max_bytes: usize) -> (String, bool) {
-    let width = header_name_width(headers);
-    let mut out = String::new();
-    let mut cut = false;
-    for (name, value) in headers {
-        if out.len() >= max_bytes {
-            cut = true;
-            break;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        let shown: String = name.chars().take(HEADER_NAME_CHARS).collect();
-        cut |= shown.len() < name.len();
-        out.push_str(&format!("{shown:<width$}  "));
-        let room = max_bytes.saturating_sub(out.len());
-        let (text, value_cut) = format::key_text_capped(Some(value), room);
-        cut |= value_cut;
-        out.push_str(&text);
-    }
-    let (out, over) = format::cut_at(out, max_bytes, false);
-    (out, cut || over)
-}
-
-/// The column titles above `headers_text`, aligned with it.
-pub fn headers_title(headers: &[(String, Vec<u8>)]) -> String {
-    let width = header_name_width(headers);
-    format!(
-        "{:<width$}  {}",
-        strings::HEADER_NAME,
-        strings::HEADER_VALUE
-    )
 }
 
 /// Groups `events` into batches: a batch starts with the next event and takes
@@ -491,6 +428,7 @@ impl App {
             .and_then(|p| p.topic_decoders.get(&topic).cloned())
             .unwrap_or_default();
         let mut reading = Reading::new(&profile, &topic, decoder);
+        reading.mode = self.detail_mode;
         // Events still in flight from the previous topic's reads never match.
         reading.run_id = self.next_run_id();
         let id = reading.run_id;
@@ -675,39 +613,6 @@ impl App {
         }
     }
 
-    pub(crate) fn select_record(&mut self, partition: i32, offset: i64) {
-        if let Some(r) = &mut self.reading
-            && r.window.find(partition, offset).is_some()
-        {
-            r.selected = Some((partition, offset));
-            r.refresh_detail();
-        }
-    }
-
-    pub(crate) fn detail_tab(&mut self, tab: DetailTab) {
-        if let Some(r) = &mut self.reading {
-            r.tab = tab;
-            r.refresh_detail();
-        }
-    }
-
-    /// Writes the whole text of the detail tab to the clipboard.
-    pub(crate) fn copy_detail(&self) -> Task<Message> {
-        match self.reading.as_ref().and_then(Reading::full_detail_text) {
-            Some(text) => iced::clipboard::write(text),
-            None => Task::none(),
-        }
-    }
-
-    /// Selection, scrolling and copying in the detail text; edits are dropped.
-    pub(crate) fn detail_action(&mut self, action: text_editor::Action) {
-        if let Some(r) = &mut self.reading
-            && !action.is_edit()
-        {
-            r.detail.perform(action);
-        }
-    }
-
     /// Remembers the topic's decoder (`Auto` is the default and is not stored)
     /// and empties the window, which was decoded with the previous one.
     pub(crate) fn decoder_chosen(&mut self, choice: DecoderChoice) -> Task<Message> {
@@ -882,34 +787,6 @@ mod tests {
     }
 
     #[test]
-    fn key_and_headers_detail_are_capped() {
-        let mut x = r();
-        let mut big = rec(0, 0);
-        big.key = Some(vec![0xff; 3_000_000]);
-        big.headers = vec![
-            ("small".into(), b"v".to_vec()),
-            ("blob".into(), vec![0xfe; 3_000_000]),
-        ];
-        x.window.push(big);
-        x.selected = Some((0, 0));
-        for tab in [DetailTab::Key, DetailTab::Headers] {
-            x.tab = tab;
-            x.refresh_detail();
-            let text = x.detail.text();
-            assert!(x.detail_cut, "{tab:?}");
-            assert!(
-                text.len() <= DETAIL_MAX_BYTES + 2,
-                "{tab:?}: {}",
-                text.len()
-            );
-        }
-        assert!(x.detail.text().starts_with("small"));
-        x.tab = DetailTab::Value;
-        x.refresh_detail();
-        assert!(!x.detail_cut);
-    }
-
-    #[test]
     fn counters_add_up_over_pages() {
         let mut a = crate::app::test_support::connected_app("local");
         let _ = a.update(crate::app::Message::SelectTopic("local".into(), "t".into()));
@@ -964,26 +841,6 @@ mod tests {
         let id = a.reading.as_ref().unwrap().bounds_request;
         let _ = a.update(crate::app::Message::BoundsLoaded(id, Ok(fresh.clone())));
         assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Ready(fresh));
-    }
-
-    #[test]
-    fn full_detail_text_is_not_capped() {
-        let mut x = r();
-        let mut big = rec(0, 0);
-        big.value = kafka_explorer_core::Decoded::Text("v".repeat(3 * DETAIL_MAX_BYTES));
-        big.key = Some(vec![b'k'; 2 * DETAIL_MAX_BYTES]);
-        big.headers = vec![("h".into(), vec![b'x'; 2 * DETAIL_MAX_BYTES])];
-        x.window.push(big);
-        assert_eq!(x.full_detail_text(), None);
-        x.selected = Some((0, 0));
-        x.tab = DetailTab::Value;
-        assert_eq!(x.full_detail_text().unwrap().len(), 3 * DETAIL_MAX_BYTES);
-        x.tab = DetailTab::Key;
-        assert_eq!(x.full_detail_text().unwrap().len(), 2 * DETAIL_MAX_BYTES);
-        x.tab = DetailTab::Headers;
-        let headers = x.full_detail_text().unwrap();
-        assert!(headers.starts_with("h"), "{}", &headers[..20]);
-        assert!(headers.ends_with(&"x".repeat(2 * DETAIL_MAX_BYTES)));
     }
 
     #[test]

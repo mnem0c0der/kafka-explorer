@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use iced::advanced::text::highlighter::{Format, Highlighter};
-use iced::{Font, Theme};
+use iced::{Color, Font, Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {
@@ -47,18 +47,31 @@ impl Highlighter for JsonHighlighter {
     }
 }
 
-/// The colour of a token in `theme`.
-pub fn format(token: &Token, theme: &Theme) -> Format<Font> {
+/// The colour of a token in `theme`; the text view and the field tree share it.
+pub fn color(token: Token, theme: &Theme) -> Color {
     let p = theme.extended_palette();
-    let color = match token {
+    match token {
         Token::Key => p.primary.strong.color,
         Token::Str => p.success.strong.color,
         Token::Number => p.danger.base.color,
         Token::Literal => p.warning.strong.color,
-    };
+    }
+}
+
+/// The format of a token in `theme`, for the editor's highlighter.
+pub fn format(token: &Token, theme: &Theme) -> Format<Font> {
     Format {
-        color: Some(color),
+        color: Some(color(*token, theme)),
         font: None,
+    }
+}
+
+/// The token of a scalar as JSON writes it: a string, a number or a literal.
+pub fn scalar_token(written: &str) -> Token {
+    match written.as_bytes().first() {
+        Some(b'"') => Token::Str,
+        Some(b'-' | b'0'..=b'9') => Token::Number,
+        _ => Token::Literal,
     }
 }
 
@@ -135,6 +148,15 @@ mod tests {
             ]
         );
         assert_eq!(kinds("  ],"), vec![]);
+    }
+
+    #[test]
+    fn scalars_take_the_token_of_their_kind() {
+        assert_eq!(scalar_token(r#""x""#), Token::Str);
+        assert_eq!(scalar_token("-1.5"), Token::Number);
+        assert_eq!(scalar_token("400"), Token::Number);
+        assert_eq!(scalar_token("true"), Token::Literal);
+        assert_eq!(scalar_token(""), Token::Literal);
     }
 
     #[test]

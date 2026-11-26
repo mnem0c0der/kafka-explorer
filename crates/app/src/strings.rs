@@ -141,9 +141,27 @@ pub const HEADER_NAME: &str = "Имя";
 pub const HEADER_VALUE: &str = "Значение";
 pub const NO_HEADERS: &str = "Заголовков нет";
 pub const NO_RECORD_SELECTED: &str = "Выберите сообщение в таблице";
-/// Shown above a detail text (value, key or headers) cut at `state::reading::DETAIL_MAX_BYTES`.
-pub const DETAIL_TRUNCATED: &str =
-    "Показаны первые 64 КиБ: текст длиннее и обрезан только здесь, в окне просмотра.";
+/// The two views of a JSON-shaped value (a decoded Protobuf message or JSON).
+pub const MODE_TREE: &str = "Дерево";
+pub const MODE_TEXT: &str = "Текст";
+pub const EXPAND_ALL: &str = "Развернуть всё";
+pub const COLLAPSE_ALL: &str = "Свернуть всё";
+/// The pager under a detail text longer than one page.
+pub const PAGE_PREV: &str = "‹ Назад";
+pub const PAGE_NEXT: &str = "Дальше ›";
+
+/// The page number under a paged detail text, counted from 1.
+pub fn page_number(n: usize) -> String {
+    format!("Страница {n}")
+}
+
+/// The button in place of the children of a tree node not shown yet.
+pub fn tree_more(hidden: usize) -> String {
+    format!(
+        "Показать ещё · не показано {}",
+        crate::format::thousands(i64::try_from(hidden).unwrap_or(i64::MAX))
+    )
+}
 
 pub const GROUP_STATE: &str = "Состояние:";
 pub const GROUP_MEMBERS: &str = "участников:";

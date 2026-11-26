@@ -16,22 +16,38 @@ fn push_hex(out: &mut String, byte: u8) {
     out.push(HEX[usize::from(byte & 0x0f)] as char);
 }
 
+/// Bytes of one hex-dump line and its newline: 8-digit offset, two spaces,
+/// bytes padded to 47 columns, two spaces, `|ascii|` (77), then `\n`.
+pub const HEX_LINE_BYTES: usize = 78;
+
 /// 16 bytes per line: 8-digit hex offset, two spaces, bytes padded to 47 columns, two spaces, `|ascii|`.
 pub fn hex_dump(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(16) * 77);
-    for (i, chunk) in bytes.chunks(16).enumerate() {
+    hex_lines(bytes, 0, usize::MAX)
+}
+
+/// Lines `first..first + count` of `hex_dump(bytes)`, joined by `\n`, with
+/// their offsets counted from the start of `bytes`. Only those lines are formatted.
+pub fn hex_lines(bytes: &[u8], first: usize, count: usize) -> String {
+    let start = first.saturating_mul(16).min(bytes.len());
+    let end = first
+        .saturating_add(count)
+        .saturating_mul(16)
+        .min(bytes.len());
+    let shown = &bytes[start..end];
+    let mut out = String::with_capacity(shown.len().div_ceil(16) * HEX_LINE_BYTES);
+    for (i, chunk) in shown.chunks(16).enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        let _ = write!(out, "{:08x}  ", i * 16);
-        let start = out.len();
+        let _ = write!(out, "{:08x}  ", start + i * 16);
+        let line_start = out.len();
         for (j, &b) in chunk.iter().enumerate() {
             if j > 0 {
                 out.push(' ');
             }
             push_hex(&mut out, b);
         }
-        while out.len() - start < 47 {
+        while out.len() - line_start < 47 {
             out.push(' ');
         }
         out.push_str("  |");
@@ -45,6 +61,92 @@ pub fn hex_dump(bytes: &[u8]) -> String {
         out.push('|');
     }
     out
+}
+
+/// Writes `bytes` as lowercase hex digits, a chunk at a time, so a writer
+/// that stops early stops the formatting too.
+pub fn write_hex<W: io::Write>(w: &mut W, bytes: &[u8]) -> io::Result<()> {
+    let mut buf = [0u8; 512];
+    for chunk in bytes.chunks(buf.len() / 2) {
+        for (i, &b) in chunk.iter().enumerate() {
+            buf[2 * i] = HEX[usize::from(b >> 4)];
+            buf[2 * i + 1] = HEX[usize::from(b & 0x0f)];
+        }
+        w.write_all(&buf[..chunk.len() * 2])?;
+    }
+    Ok(())
+}
+
+/// Writes `value` exactly as `serde_json::to_writer_pretty` does, but without
+/// recursion: a value nested thousands of levels deep cannot overflow the stack.
+/// Scalars go through serde_json itself (they do not nest).
+pub fn write_json_pretty<W: io::Write>(value: &serde_json::Value, w: &mut W) -> io::Result<()> {
+    use serde_json::Value;
+    enum Open<'a> {
+        Array(std::slice::Iter<'a, Value>),
+        Object(serde_json::map::Iter<'a>),
+    }
+    fn indent<W: io::Write>(w: &mut W, depth: usize) -> io::Result<()> {
+        for _ in 0..depth {
+            w.write_all(b"  ")?;
+        }
+        Ok(())
+    }
+    // Writes a value or opens it; `Some` is a container whose items follow.
+    fn start<'a, W: io::Write>(v: &'a Value, w: &mut W) -> io::Result<Option<Open<'a>>> {
+        match v {
+            Value::Array(a) if !a.is_empty() => {
+                w.write_all(b"[")?;
+                Ok(Some(Open::Array(a.iter())))
+            }
+            Value::Object(m) if !m.is_empty() => {
+                w.write_all(b"{")?;
+                Ok(Some(Open::Object(m.iter())))
+            }
+            Value::Array(_) => w.write_all(b"[]").map(|()| None),
+            Value::Object(_) => w.write_all(b"{}").map(|()| None),
+            scalar => serde_json::to_writer(&mut *w, scalar)
+                .map(|()| None)
+                .map_err(io::Error::other),
+        }
+    }
+    // Each open container with whether an item of it was written already.
+    let mut stack: Vec<(Open<'_>, bool)> = Vec::new();
+    if let Some(open) = start(value, w)? {
+        stack.push((open, false));
+    }
+    loop {
+        let depth = stack.len();
+        let Some((open, any)) = stack.last_mut() else {
+            break;
+        };
+        let next = match open {
+            Open::Array(items) => items.next().map(|v| (None, v)),
+            Open::Object(entries) => entries.next().map(|(k, v)| (Some(k), v)),
+        };
+        let Some((key, item)) = next else {
+            let closing: &[u8] = match open {
+                Open::Array(_) => b"]",
+                Open::Object(_) => b"}",
+            };
+            stack.pop();
+            w.write_all(b"\n")?;
+            indent(w, depth - 1)?;
+            w.write_all(closing)?;
+            continue;
+        };
+        w.write_all(if *any { b",\n" } else { b"\n" })?;
+        *any = true;
+        indent(w, depth)?;
+        if let Some(key) = key {
+            serde_json::to_writer(&mut *w, key).map_err(io::Error::other)?;
+            w.write_all(b": ")?;
+        }
+        if let Some(open) = start(item, w)? {
+            stack.push((open, false));
+        }
+    }
+    Ok(())
 }
 
 /// Collapses whitespace/control runs into one space, trims, and cuts to `max_chars`
@@ -197,62 +299,15 @@ pub fn key_preview(key: Option<&[u8]>, max_chars: usize) -> String {
 pub fn detail_text(value: &Decoded) -> String {
     match value {
         Decoded::Null => strings::NULL_VALUE.to_string(),
-        Decoded::Json(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
+        Decoded::Json(v) => {
+            let mut out = Vec::new();
+            let _ = write_json_pretty(v, &mut out);
+            String::from_utf8(out).unwrap_or_default()
+        }
         Decoded::Text(s) => s.clone(),
         Decoded::Binary(b) => hex_dump(b),
         Decoded::Failed { reason, raw } => format!("{reason}\n\n{}", hex_dump(raw)),
     }
-}
-
-/// `detail_text` cut to at most `max_bytes` bytes at a character boundary,
-/// and whether it was cut. Only about `max_bytes` of output is produced, so a
-/// multi-megabyte value costs no more than a small one.
-pub fn detail_text_capped(value: &Decoded, max_bytes: usize) -> (String, bool) {
-    // A hex-dump line (77 bytes and a newline) shows 16 input bytes.
-    let dump_prefix = |bytes: &[u8]| {
-        let take = (max_bytes / 78 + 1).saturating_mul(16).min(bytes.len());
-        (hex_dump(&bytes[..take]), take < bytes.len())
-    };
-    let (text, more) = match value {
-        Decoded::Null | Decoded::Text(_) => (detail_text(value), false),
-        Decoded::Json(v) => {
-            let mut w = Bounded {
-                buf: Vec::new(),
-                limit: max_bytes.saturating_add(4),
-                overflow: false,
-            };
-            let _ = serde_json::to_writer_pretty(&mut w, v);
-            let valid = match String::from_utf8(w.buf) {
-                Ok(s) => s,
-                Err(e) => {
-                    let end = e.utf8_error().valid_up_to();
-                    let mut bytes = e.into_bytes();
-                    bytes.truncate(end);
-                    String::from_utf8(bytes).unwrap_or_default()
-                }
-            };
-            (valid, w.overflow)
-        }
-        Decoded::Binary(bytes) => dump_prefix(bytes),
-        Decoded::Failed { reason, raw } => {
-            let (dump, more) = dump_prefix(raw);
-            (format!("{reason}\n\n{dump}"), more)
-        }
-    };
-    cut_at(text, max_bytes, more)
-}
-
-/// Truncates `text` to at most `max_bytes` bytes without splitting a character.
-pub fn cut_at(mut text: String, max_bytes: usize, more: bool) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text, more);
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    (text, true)
 }
 
 /// Local time `YYYY-MM-DD HH:MM:SS.mmm`; `None`, negative or out-of-range values give "—".
@@ -372,6 +427,37 @@ mod tests {
         );
     }
     #[test]
+    fn json_writer_matches_serde_pretty() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"z": [], "a": {}, "s": "кв\"\n\u0001", "n": [1, -2.5, 1e300, true, null,
+               {"x": [[], [{}], {"y": [1]}]}], "e": {"k": {"k": "v"}}}"#,
+        )
+        .unwrap();
+        for v in [
+            v,
+            serde_json::json!(1),
+            serde_json::json!([]),
+            serde_json::json!("x"),
+        ] {
+            let mut out = Vec::new();
+            write_json_pretty(&v, &mut out).unwrap();
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                serde_json::to_string_pretty(&v).unwrap()
+            );
+        }
+    }
+    #[test]
+    fn hex_lines_keep_their_offsets() {
+        let bytes: Vec<u8> = (0..64).collect();
+        let full = hex_dump(&bytes);
+        let lines: Vec<&str> = full.lines().collect();
+        assert_eq!(hex_lines(&bytes, 1, 2), lines[1..3].join("\n"));
+        assert!(hex_lines(&bytes, 3, 9).starts_with("00000030  30 31"));
+        assert_eq!(hex_lines(&bytes, 4, 1), "");
+        assert_eq!(lines[0].len() + 1, HEX_LINE_BYTES);
+    }
+    #[test]
     fn detail_other_variants() {
         assert_eq!(detail_text(&Decoded::Null), "null");
         assert_eq!(detail_text(&Decoded::Text("x\ny".into())), "x\ny");
@@ -381,34 +467,6 @@ mod tests {
             raw: vec![65],
         });
         assert_eq!(d, format!("bad\n\n{}", hex_dump(&[65])));
-    }
-    #[test]
-    fn capped_detail_is_bounded_and_flags_truncation() {
-        let small = Decoded::Json(serde_json::json!({"a": 1}));
-        assert_eq!(
-            detail_text_capped(&small, 1024),
-            (detail_text(&small), false)
-        );
-        let big: Vec<i64> = (0..2_000_000).collect();
-        let (t, cut) = detail_text_capped(&Decoded::Json(serde_json::json!({ "k": big })), 1000);
-        assert!(
-            cut && t.len() <= 1000 && t.starts_with("{\n  \"k\": ["),
-            "{t}"
-        );
-        let (t, cut) = detail_text_capped(&Decoded::Binary(vec![0xab; 5_000_000]), 1000);
-        assert!(cut && t.len() <= 1000 && t.starts_with("00000000  ab ab"));
-        let (t, cut) = detail_text_capped(&Decoded::Binary(vec![1, 2]), 1000);
-        assert_eq!((t, cut), (hex_dump(&[1, 2]), false));
-        let (t, cut) = detail_text_capped(&Decoded::Text("привет".into()), 5);
-        assert_eq!((t.as_str(), cut), ("пр", true));
-        let (t, cut) = detail_text_capped(
-            &Decoded::Failed {
-                reason: "bad".into(),
-                raw: vec![0; 100_000],
-            },
-            500,
-        );
-        assert!(cut && t.starts_with("bad\n\n00000000") && t.len() <= 500);
     }
     #[test]
     fn key_preview_is_bounded() {

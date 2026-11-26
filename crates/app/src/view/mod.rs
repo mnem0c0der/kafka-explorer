@@ -6,6 +6,7 @@ mod json_highlight;
 pub mod messages;
 pub mod profile_form;
 pub mod sidebar;
+pub mod tree;
 
 use iced::widget::{container, text};
 use iced::{Element, Length};

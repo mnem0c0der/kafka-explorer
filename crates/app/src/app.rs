@@ -15,9 +15,10 @@ use kafka_explorer_core::{
 
 use crate::state::reading::{DecoderOption, decoder_options};
 use crate::state::secrets::{SecretOp, SecretOutcome, SecretQueue};
+use crate::state::tree::NodeId;
 use crate::state::{
-    ClusterState, Connection, DetailTab, FormField, GroupView, ListKind, Load, Masked, Pane,
-    ProfileForm, ReadField, Reading, Selection,
+    ClusterState, Connection, DetailMode, DetailTab, FormField, GroupView, ListKind, Load, Masked,
+    Pane, ProfileForm, ReadField, Reading, Selection,
 };
 use crate::{strings, view};
 
@@ -70,6 +71,8 @@ pub struct App {
     pub(crate) decoder_options: combo_box::State<DecoderOption>,
     /// The message table above, the detail view below; the split is draggable.
     pub(crate) panes: pane_grid::State<Pane>,
+    /// Tree or text for JSON values: the last choice, kept while the app runs.
+    pub(crate) detail_mode: DetailMode,
 }
 
 /// `Debug` is written by hand so the typed password is never printed.
@@ -134,6 +137,18 @@ pub enum Message {
     DetailAction(text_editor::Action),
     /// «Копировать целиком»: the whole text of the detail tab to the clipboard.
     CopyDetail,
+    /// Tree or text for a JSON value.
+    DetailMode(DetailMode),
+    /// Opens or closes an object or array of the tree.
+    TreeToggle(NodeId),
+    /// The next children in place of the tree's «More» row with this id.
+    TreeShowMore(NodeId),
+    TreeExpandAll,
+    TreeCollapseAll,
+    /// The tree's vertical offset and viewport height.
+    TreeScrolled(f32, f32),
+    /// Turns the detail text to this page (from zero).
+    DetailPage(usize),
     DecoderChosen(DecoderChoice),
     /// The message table's vertical offset and viewport height.
     TableScrolled(f32, f32),
@@ -225,6 +240,13 @@ impl fmt::Debug for Message {
             Message::DetailTab(t) => f.debug_tuple("DetailTab").field(t).finish(),
             Message::DetailAction(a) => f.debug_tuple("DetailAction").field(a).finish(),
             Message::CopyDetail => f.write_str("CopyDetail"),
+            Message::DetailMode(m) => f.debug_tuple("DetailMode").field(m).finish(),
+            Message::TreeToggle(id) => f.debug_tuple("TreeToggle").field(id).finish(),
+            Message::TreeShowMore(id) => f.debug_tuple("TreeShowMore").field(id).finish(),
+            Message::TreeExpandAll => f.write_str("TreeExpandAll"),
+            Message::TreeCollapseAll => f.write_str("TreeCollapseAll"),
+            Message::TreeScrolled(y, h) => f.debug_tuple("TreeScrolled").field(y).field(h).finish(),
+            Message::DetailPage(n) => f.debug_tuple("DetailPage").field(n).finish(),
             Message::DecoderChosen(d) => f.debug_tuple("DecoderChosen").field(d).finish(),
             Message::TableScrolled(y, h) => {
                 f.debug_tuple("TableScrolled").field(y).field(h).finish()
@@ -253,6 +275,7 @@ impl Message {
                 | Message::BoundsLoaded(..)
                 | Message::ReadEvents(..)
                 | Message::TableScrolled(..)
+                | Message::TreeScrolled(..)
                 | Message::LagLoaded(..)
                 | Message::LagScrolled(_)
                 | Message::SecretDone(..)
@@ -303,6 +326,7 @@ impl App {
             run_counter: 0,
             decoder_options,
             panes: crate::state::reading::panes(),
+            detail_mode: DetailMode::Tree,
         }
     }
 
@@ -511,12 +535,31 @@ impl App {
                 self.read_events(run_id, events);
                 Task::none()
             }
-            Message::SelectRecord(partition, offset) => {
-                self.select_record(partition, offset);
+            Message::SelectRecord(partition, offset) => self.select_record(partition, offset),
+            Message::DetailTab(tab) => self.detail_tab(tab),
+            Message::DetailMode(mode) => self.detail_mode(mode),
+            Message::TreeToggle(id) => {
+                self.tree_toggle(id);
                 Task::none()
             }
-            Message::DetailTab(tab) => {
-                self.detail_tab(tab);
+            Message::TreeShowMore(id) => {
+                self.tree_show_more(id);
+                Task::none()
+            }
+            Message::TreeExpandAll => {
+                self.tree_expand_all();
+                Task::none()
+            }
+            Message::TreeCollapseAll => {
+                self.tree_collapse_all();
+                Task::none()
+            }
+            Message::TreeScrolled(y, _height) => {
+                self.tree_scrolled(y);
+                Task::none()
+            }
+            Message::DetailPage(index) => {
+                self.detail_page(index);
                 Task::none()
             }
             Message::DetailAction(action) => {
@@ -914,6 +957,50 @@ pub mod test_support {
         }
     }
 
+    /// A record at `partition`/`offset` with a JSON-shaped value.
+    pub fn json_rec(partition: i32, offset: i64, value: serde_json::Value) -> Record {
+        Record {
+            value: Decoded::Json(value),
+            ..rec(partition, offset)
+        }
+    }
+
+    /// A record at `partition`/`offset` with a text value.
+    pub fn text_rec(partition: i32, offset: i64, text: &str) -> Record {
+        Record {
+            value_size: text.len(),
+            value: Decoded::Text(text.to_string()),
+            ..rec(partition, offset)
+        }
+    }
+
+    /// A connected app with topic `t` open and `records` in its window.
+    pub fn reading_app_with(records: Vec<Record>) -> TestApp {
+        reading_app_with_window(usize::MAX, records)
+    }
+
+    /// As `reading_app_with`, with a window of at most `max_records` records.
+    pub fn reading_app_with_window(max_records: usize, records: Vec<Record>) -> TestApp {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "t".into()));
+        let r = a.reading.as_mut().expect("the topic is open");
+        r.window = kafka_explorer_core::Window::new(max_records, usize::MAX);
+        for record in records {
+            r.window.push(record);
+        }
+        a
+    }
+
+    /// Hands `records` to the panel as its running read would.
+    pub fn deliver(a: &mut App, records: Vec<Record>) {
+        let run_id = a.reading.as_ref().expect("the topic is open").run_id;
+        let events = records
+            .into_iter()
+            .map(kafka_explorer_core::ReadEvent::Record)
+            .collect();
+        let _ = a.update(Message::ReadEvents(run_id, events));
+    }
+
     /// A text record at `partition`/`offset`.
     pub fn rec(partition: i32, offset: i64) -> Record {
         Record {
@@ -940,12 +1027,14 @@ mod tests {
 
     use super::test_support::{
         FailingDelete, FailingGet, FailingSet, app_with, app_with_store, attempt, connected_app,
-        fill_plain_form, plain, rec, sasl, save_new_sasl_profile, settle,
+        deliver, fill_plain_form, json_rec, plain, reading_app_with, reading_app_with_window, rec,
+        sasl, save_new_sasl_profile, settle, text_rec,
     };
     use super::{App, Message};
     use crate::state::secrets::{SecretOp, SecretOutcome};
     use crate::state::{
-        Connection, FormField, Load, ReadField, ReadStatus, Selection, StartChoice,
+        Connection, DetailMode, DetailTab, FormField, Load, ReadField, ReadStatus, Selection,
+        StartChoice,
     };
 
     fn core_fixtures() -> PathBuf {
@@ -1798,5 +1887,94 @@ mod tests {
             a.reading.as_ref().unwrap().status,
             ReadStatus::Failed(_)
         ));
+    }
+
+    #[test]
+    fn json_record_opens_as_a_tree_and_text_record_as_text() {
+        let mut a = reading_app_with(vec![
+            json_rec(0, 1, serde_json::json!({"a": 1})),
+            text_rec(0, 2, "plain"),
+        ]);
+        let _ = a.update(Message::SelectRecord(0, 1));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(r.detail_mode(), DetailMode::Tree);
+        assert!(r.tree.is_some());
+        let _ = a.update(Message::SelectRecord(0, 2));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(r.detail_mode(), DetailMode::Text);
+        assert!(r.tree.is_none());
+    }
+
+    #[test]
+    fn tree_state_does_not_leak_between_records() {
+        let mut a = reading_app_with(vec![
+            json_rec(0, 1, serde_json::json!({"a": {"b": 1}})),
+            json_rec(0, 2, serde_json::json!({"a": {"b": 1}})),
+        ]);
+        let _ = a.update(Message::SelectRecord(0, 1));
+        let _ = a.update(Message::TreeCollapseAll);
+        let _ = a.update(Message::SelectRecord(0, 2));
+        assert_eq!(
+            a.reading
+                .as_ref()
+                .unwrap()
+                .tree
+                .as_ref()
+                .unwrap()
+                .rows()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn mode_switch_is_remembered_for_the_next_json_record() {
+        let mut a = reading_app_with(vec![
+            json_rec(0, 1, serde_json::json!({})),
+            json_rec(0, 2, serde_json::json!({})),
+        ]);
+        let _ = a.update(Message::SelectRecord(0, 1));
+        let _ = a.update(Message::DetailMode(DetailMode::Text));
+        let _ = a.update(Message::SelectRecord(0, 2));
+        assert_eq!(a.reading.as_ref().unwrap().detail_mode(), DetailMode::Text);
+    }
+
+    #[test]
+    fn paging_moves_forward_and_resets_on_tab_or_record_change() {
+        let mut a = reading_app_with(vec![
+            text_rec(0, 1, &"x".repeat(200_000)),
+            text_rec(0, 2, "small"),
+        ]);
+        let _ = a.update(Message::SelectRecord(0, 1));
+        assert!(a.reading.as_ref().unwrap().page_has_more);
+        let _ = a.update(Message::DetailPage(1));
+        assert_eq!(a.reading.as_ref().unwrap().page_index, 1);
+        let _ = a.update(Message::DetailTab(DetailTab::Key));
+        assert_eq!(a.reading.as_ref().unwrap().page_index, 0);
+        let _ = a.update(Message::DetailTab(DetailTab::Value));
+        let _ = a.update(Message::DetailPage(1));
+        let _ = a.update(Message::SelectRecord(0, 2));
+        assert_eq!(
+            (
+                a.reading.as_ref().unwrap().page_index,
+                a.reading.as_ref().unwrap().page_has_more
+            ),
+            (0, false)
+        );
+    }
+
+    #[test]
+    fn evicted_selection_drops_tree_and_page() {
+        let mut a = reading_app_with_window(2, vec![json_rec(0, 0, serde_json::json!({"a": 1}))]);
+        let _ = a.update(Message::SelectRecord(0, 0));
+        deliver(
+            &mut a,
+            vec![
+                json_rec(0, 1, serde_json::json!(1)),
+                json_rec(0, 2, serde_json::json!(2)),
+            ],
+        );
+        let r = a.reading.as_ref().unwrap();
+        assert!(r.selected.is_none() && r.tree.is_none());
     }
 }
