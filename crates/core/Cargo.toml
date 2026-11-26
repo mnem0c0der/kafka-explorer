@@ -1,0 +1,22 @@
+[package]
+name = "kafka-explorer-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[dependencies]
+rdkafka = { version = "0.40", default-features = false, features = ["cmake-build", "ssl-vendored", "libz-static", "zstd"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+tokio-stream = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+thiserror = "2"
+directories = "6"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+prost-reflect = { version = "0.16", features = ["serde"] }
+protox = "0.10"
+base64 = "0.23"
+
+[features]
+integration = []
