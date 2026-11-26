@@ -8,8 +8,8 @@ pub mod profile_form;
 pub mod sidebar;
 pub mod tree;
 
-use iced::widget::{container, text};
-use iced::{Element, Length};
+use iced::widget::{button, container, text};
+use iced::{Element, Length, Theme};
 
 use crate::app::Message;
 
@@ -20,4 +20,17 @@ pub fn error_bar(message: &str) -> Element<'_, Message> {
         .width(Length::Fill)
         .style(container::danger)
         .into()
+}
+
+/// `style` while the button can be pressed; disabled, the theme's disabled
+/// secondary look. Iced dims a disabled button by halving the alpha of its
+/// colours, which leaves a red or blue button saturated on a dark background
+/// and looking pressable; the grey of a disabled secondary button does not.
+pub fn neutral_when_disabled(
+    style: fn(&Theme, button::Status) -> button::Style,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| match status {
+        button::Status::Disabled => button::secondary(theme, status),
+        _ => style(theme, status),
+    }
 }

@@ -229,6 +229,16 @@ impl App {
     pub(crate) fn open_form(&mut self, form: ProfileForm) {
         self.close_form();
         self.form = Some(form);
+        // The form takes the right pane: the reading panel's or group view's
+        // scrollables are dropped and come back at the top when it closes.
+        if let Some(r) = &mut self.reading {
+            r.scroll_y = 0.0;
+            r.tree_scroll_y = 0.0;
+            r.bounds_scroll_y = 0.0;
+        }
+        if let Some(g) = &mut self.group_view {
+            g.scroll_y = 0.0;
+        }
     }
 
     pub(crate) fn close_form(&mut self) {

@@ -101,6 +101,7 @@ fn header<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
     row![
         title.width(Length::Fill),
         button(text(strings::REFRESH).size(TEXT_SIZE))
+            .style(crate::view::neutral_when_disabled(button::primary))
             .on_press_maybe((g.lag != Load::Loading).then_some(Message::RefreshLag)),
     ]
     .spacing(8)

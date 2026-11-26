@@ -484,6 +484,8 @@ impl App {
         };
         reading.bounds = Load::Loading;
         reading.bounds_request = id;
+        // The loading line replaces the table: it comes back at the top.
+        reading.bounds_scroll_y = 0.0;
         let topic = reading.topic.clone();
         let (task, handle) = Task::perform(
             async move { cluster.partition_bounds(&topic).await },
@@ -533,10 +535,13 @@ impl App {
         }
     }
 
-    /// Shows or hides the partitions table; a reload keeps the choice.
+    /// Shows or hides the partitions table; a reload keeps the choice. The
+    /// table's scrollable is built anew each time it appears, at the top, so
+    /// the stored offset starts there too.
     pub(crate) fn toggle_bounds(&mut self) {
         if let Some(r) = &mut self.reading {
             r.bounds_open = !r.bounds_open;
+            r.bounds_scroll_y = 0.0;
         }
     }
 
@@ -984,6 +989,38 @@ mod tests {
         assert!(a.reading.as_ref().unwrap().bounds_open);
         let _ = a.update(Message::ReadStart); // перезагружает границы
         assert!(a.reading.as_ref().unwrap().bounds_open);
+    }
+
+    /// The partitions table's scrollable is rebuilt at the top whenever it
+    /// reappears (collapse/expand, a bounds reload); the stored offset must
+    /// follow, or the view draws rows from a stale offset over an empty top.
+    #[test]
+    fn bounds_table_offset_restarts_when_the_table_is_rebuilt() {
+        use crate::app::Message;
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "wide".into()));
+        let id = a.reading.as_ref().unwrap().bounds_request;
+        let bounds = (0..40)
+            .map(|p| PartitionBounds {
+                partition: p,
+                low: 0,
+                high: 10,
+            })
+            .collect();
+        let _ = a.update(Message::BoundsLoaded(id, Ok(bounds)));
+        let _ = a.update(Message::ToggleBounds);
+        let _ = a.update(Message::BoundsScrolled(800.0));
+        assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 800.0);
+        let _ = a.update(Message::ToggleBounds); // свернуть
+        assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 0.0);
+        let _ = a.update(Message::ToggleBounds); // развернуть
+        let _ = a.update(Message::BoundsScrolled(800.0));
+        let _ = a.update(Message::ReadStart); // перезагрузка границ
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!((r.bounds_scroll_y, r.bounds_open), (0.0, true));
+        let _ = a.update(Message::BoundsScrolled(800.0));
+        let _ = a.update(Message::RefreshBounds);
+        assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 0.0);
     }
 
     #[test]

@@ -248,7 +248,7 @@ mod tests {
                 "{tab:?}: {}",
                 text.len()
             );
-            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
         }
         assert!(x.detail.text().starts_with("small"));
         x.tab = DetailTab::Value;

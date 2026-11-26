@@ -104,13 +104,31 @@ impl ClusterState {
             .collect()
     }
 
+    /// The topic and group lists were replaced by another widget (hidden, or
+    /// a status line while loading): their scrollables come back at the top,
+    /// so the stored offsets must too, or `visible_range` would draw rows the
+    /// widget does not show.
+    pub fn lists_rebuilt(&mut self) {
+        self.topics_scroll = 0.0;
+        self.groups_scroll = 0.0;
+    }
+
+    /// After the search text or the internal-topics switch changed: a filter
+    /// that leaves no topic replaces the list with «Пусто», so its offset
+    /// starts again at the top. A non-empty result keeps the scrollable, which
+    /// clamps the offset the same way the view does.
+    pub fn topic_filter_changed(&mut self) {
+        if self.visible_topics().is_empty() {
+            self.topics_scroll = 0.0;
+        }
+    }
+
     /// Forgets the cluster and everything loaded from it.
     pub fn reset(&mut self) {
         self.connection = Connection::Disconnected;
         self.topics = Load::Idle;
         self.groups = Load::Idle;
-        self.topics_scroll = 0.0;
-        self.groups_scroll = 0.0;
+        self.lists_rebuilt();
     }
 }
 
@@ -219,8 +237,10 @@ impl App {
         let Connection::Connected(cluster) = &state.connection else {
             return Task::none();
         };
+        let cluster = cluster.clone();
         state.topics = Load::Loading;
         state.groups = Load::Loading;
+        state.lists_rebuilt();
         let (c, reply) = (cluster.clone(), name.clone());
         let (topics, topics_handle) =
             Task::perform(async move { c.topics(true).await }, move |r| {
@@ -294,6 +314,42 @@ mod tests {
             partitions: 1,
             internal: name.starts_with("__"),
         }
+    }
+
+    /// A list whose scrollable is replaced (profile collapsed, lists
+    /// reloading, a filter that leaves nothing) comes back at the top, and so
+    /// must its stored offset; a filter that still lists topics keeps it.
+    #[test]
+    fn list_offsets_restart_when_the_lists_are_rebuilt() {
+        use crate::app::Message;
+        use crate::state::ListKind;
+        let mut a = crate::app::test_support::connected_app("local");
+        let topics = (0..100).map(|i| topic(&format!("t{i}"))).collect();
+        let _ = a.update(Message::TopicsLoaded("local".into(), Ok(topics)));
+        let _ = a.update(Message::GroupsLoaded("local".into(), Ok(vec![])));
+        let scroll = |a: &mut crate::app::test_support::TestApp| {
+            for kind in [ListKind::Topics, ListKind::Groups] {
+                let _ = a.update(Message::ListScrolled("local".into(), kind, 500.0));
+            }
+        };
+        let offsets = |a: &App| {
+            let c = &a.clusters["local"];
+            (c.topics_scroll, c.groups_scroll)
+        };
+        scroll(&mut a);
+        let _ = a.update(Message::ToggleProfile("local".into()));
+        assert_eq!(offsets(&a), (0.0, 0.0), "свёрнут");
+        let _ = a.update(Message::ToggleProfile("local".into()));
+        scroll(&mut a);
+        let _ = a.update(Message::Refresh("local".into()));
+        assert_eq!(offsets(&a), (0.0, 0.0), "перезагрузка");
+        let topics = (0..100).map(|i| topic(&format!("t{i}"))).collect();
+        let _ = a.update(Message::TopicsLoaded("local".into(), Ok(topics)));
+        scroll(&mut a);
+        let _ = a.update(Message::TopicSearch("local".into(), "t1".into()));
+        assert_eq!(offsets(&a), (500.0, 500.0), "список остался");
+        let _ = a.update(Message::TopicSearch("local".into(), "нет такого".into()));
+        assert_eq!(offsets(&a).0, 0.0, "«Пусто» вместо списка");
     }
 
     #[test]

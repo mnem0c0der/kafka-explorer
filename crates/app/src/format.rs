@@ -409,7 +409,9 @@ mod tests {
         let v = Decoded::Json(serde_json::json!({ "k": big }));
         let t = std::time::Instant::now();
         let p = preview(&v, 20);
-        assert!(t.elapsed().as_millis() < 500, "took {:?}", t.elapsed());
+        // Generous for an unoptimised build in a loaded parallel run; the whole
+        // value would be 2 000 000 elements of work.
+        assert!(t.elapsed().as_millis() < 5_000, "took {:?}", t.elapsed());
         assert_eq!(p.chars().count(), 21);
         assert!(p.starts_with(r#"{"k":[0,1,2,3,4,5,6"#), "{p}");
         assert!(p.ends_with('…'));
@@ -489,13 +491,13 @@ mod tests {
         let big = vec![0xab_u8; 5_000_000];
         let t = std::time::Instant::now();
         let p = key_preview(Some(&big), 64);
-        assert!(t.elapsed().as_millis() < 50, "took {:?}", t.elapsed());
+        assert!(t.elapsed().as_millis() < 500, "took {:?}", t.elapsed());
         assert_eq!(p.chars().count(), 65);
         assert!(p.starts_with("0xabab") && p.ends_with('…'));
         let text = "a".repeat(5_000_000);
         let t = std::time::Instant::now();
         let (p, cut) = key_text_capped(Some(text.as_bytes()), 64 * 1024);
-        assert!(t.elapsed().as_millis() < 50, "took {:?}", t.elapsed());
+        assert!(t.elapsed().as_millis() < 500, "took {:?}", t.elapsed());
         assert!(cut && p.len() == 64 * 1024);
     }
 

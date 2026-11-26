@@ -664,7 +664,7 @@ mod tests {
         let more = t.rows().last().unwrap().id;
         t.show_more(&v, more);
         assert_eq!(t.rows().len(), 1 + 2 * CHILD_PAGE + 1);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]

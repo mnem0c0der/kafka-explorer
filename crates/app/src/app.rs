@@ -348,6 +348,8 @@ impl App {
             Message::ToggleProfile(name) => {
                 if let Some(c) = self.clusters.get_mut(&name) {
                     c.expanded = !c.expanded;
+                    // Hidden lists lose their scrollables; shown again, they start at the top.
+                    c.lists_rebuilt();
                 }
                 Task::none()
             }
@@ -424,12 +426,14 @@ impl App {
             Message::TopicSearch(name, value) => {
                 if let Some(c) = self.clusters.get_mut(&name) {
                     c.topic_search = value;
+                    c.topic_filter_changed();
                 }
                 Task::none()
             }
             Message::ShowInternal(name, on) => {
                 if let Some(c) = self.clusters.get_mut(&name) {
                     c.show_internal = on;
+                    c.topic_filter_changed();
                 }
                 Task::none()
             }
@@ -630,7 +634,10 @@ impl App {
                 .flatten()
                 .map(|e| view::error_bar(e))
                 .collect();
-        column(errors).push(main).into()
+        // The bars sit in a column of their own, so `main` stays the second
+        // child whether there are bars or not: Iced matches widget state by
+        // position, and a shifted `main` would lose every scroll offset.
+        column![column(errors), main].into()
     }
 
     /// Drops a profile's connection, running tasks and selection.
@@ -2016,5 +2023,51 @@ mod tests {
         let second = r.detail.text();
         assert!(!second.trim().is_empty());
         assert_ne!(first, second);
+    }
+
+    /// Iced keeps widget state (scroll offsets among it) by position: the
+    /// window content must stay the same child whether error bars are shown
+    /// or not, or a notice would reset every list while the stored offsets
+    /// stay.
+    #[test]
+    fn error_bars_do_not_move_the_window_content() {
+        let mut a = connected_app("local");
+        let tags = |a: &App| {
+            let view = a.view();
+            view.as_widget()
+                .children()
+                .iter()
+                .map(|t| t.tag)
+                .collect::<Vec<_>>()
+        };
+        let without = tags(&a);
+        a.notice = Some("ошибка".into());
+        a.schema_error = Some("ещё ошибка".into());
+        let with = tags(&a);
+        assert_eq!(without.len(), 2);
+        assert_eq!(without, with);
+    }
+
+    /// The form takes the right pane: the reading panel's and the group
+    /// view's scrollables are dropped and come back at the top when it closes.
+    #[test]
+    fn opening_the_form_restarts_the_panel_offsets() {
+        let mut a = reading_app_with((0..50).map(|o| rec(0, o)).collect());
+        let _ = a.update(Message::TableScrolled(600.0, 200.0));
+        let _ = a.update(Message::TreeScrolled(300.0, 200.0));
+        let _ = a.update(Message::BoundsScrolled(100.0));
+        let _ = a.update(Message::EditProfile("local".into()));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(
+            (r.scroll_y, r.tree_scroll_y, r.bounds_scroll_y),
+            (0.0, 0.0, 0.0)
+        );
+
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectGroup("local".into(), "g".into()));
+        let _ = a.update(Message::LagScrolled(400.0));
+        assert_eq!(a.group_view.as_ref().unwrap().scroll_y, 400.0);
+        let _ = a.update(Message::NewProfile);
+        assert_eq!(a.group_view.as_ref().unwrap().scroll_y, 0.0);
     }
 }

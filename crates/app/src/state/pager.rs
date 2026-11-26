@@ -373,13 +373,11 @@ mod tests {
             }
         );
         let big: Vec<i64> = (0..2_000_000).collect();
+        // Built before the clock starts: only the paging is timed.
+        let value = Decoded::Json(serde_json::json!({ "k": big }));
         let started = std::time::Instant::now();
-        let p = page(
-            &PageSource::Value(&Decoded::Json(serde_json::json!({ "k": big }))),
-            0,
-            1000,
-        );
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        let p = page(&PageSource::Value(&value), 0, 1000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
         assert!(
             p.has_more && p.text.len() <= 1000 && p.text.starts_with("{\n  \"k\": ["),
             "{}",

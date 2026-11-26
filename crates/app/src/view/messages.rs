@@ -33,8 +33,6 @@ const COL_SIZE_W: f32 = 72.0;
 const COL_SPACING: f32 = 8.0;
 /// Width the table's scrollbar takes beside the rows; the header leaves it free.
 const SCROLLBAR_W: f32 = 12.0;
-/// The partitions table's scrollable.
-pub const BOUNDS_TABLE_ID: &str = "partitions-table";
 /// Rows of the partitions table shown at once; more scroll.
 const BOUNDS_ROWS: usize = 6;
 const COL_BOUNDS_PARTITION_W: f32 = 56.0;
@@ -212,7 +210,7 @@ fn controls(r: &Reading) -> Element<'_, Message> {
         )
         .push(
             small(strings::STOP)
-                .style(button::danger)
+                .style(view::neutral_when_disabled(button::danger))
                 .on_press_maybe(r.is_reading().then_some(Message::ReadStop)),
         )
         .spacing(8)
@@ -367,7 +365,6 @@ fn bounds_rows<'a>(r: &'a Reading, bounds: &'a [PartitionBounds]) -> Element<'a,
         .extend(bounds[range].iter().map(bounds_row))
         .push(space().height(below));
     scrollable(content)
-        .id(Id::new(BOUNDS_TABLE_ID))
         .spacing(2)
         .width(BOUNDS_TABLE_W)
         .height(height)
