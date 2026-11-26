@@ -501,6 +501,48 @@ mod tests {
     }
 
     #[test]
+    fn a_text_ending_exactly_on_a_page_boundary_has_no_empty_page_after_it() {
+        let size = 1000;
+        for len in [size, 2 * size] {
+            let text = "x".repeat(len);
+            let all = pages(&PageSource::Value(&Decoded::Text(text.clone())), size);
+            assert_eq!(all.len(), len / size, "{len} bytes");
+            assert!(all.iter().all(|p| p.text.len() == size), "{len} bytes");
+            assert!(!all.last().unwrap().has_more);
+            assert_eq!(all.concat_text(), text);
+        }
+        // Cyrillic: two bytes a character, the page still full to its last byte.
+        let text = "я".repeat(size / 2);
+        let p = page(&PageSource::Value(&Decoded::Text(text.clone())), 0, size);
+        assert_eq!((p.text, p.has_more), (text, false));
+    }
+
+    #[test]
+    fn json_ending_exactly_on_a_page_boundary_has_no_empty_page_after_it() {
+        let size = 1000;
+        for pages_n in [1, 2] {
+            // A JSON string prints as its text in quotes: exactly `pages_n` pages.
+            let v = serde_json::json!("x".repeat(pages_n * size - 2));
+            let pretty = serde_json::to_string_pretty(&v).unwrap();
+            assert_eq!(pretty.len(), pages_n * size);
+            let all = pages(&PageSource::Value(&Decoded::Json(v)), size);
+            assert_eq!(all.len(), pages_n);
+            assert!(!all.last().unwrap().has_more);
+            assert_eq!(all.concat_text(), pretty);
+        }
+    }
+
+    trait ConcatText {
+        fn concat_text(&self) -> String;
+    }
+
+    impl ConcatText for Vec<Page> {
+        fn concat_text(&self) -> String {
+            self.iter().map(|p| p.text.as_str()).collect()
+        }
+    }
+
+    #[test]
     fn json_of_many_small_objects_with_cyrillic_is_paged_to_its_end() {
         let rows: Vec<_> = (0..15_000)
             .map(|n| serde_json::json!({"n": n, "text": format!("строка {n}")}))

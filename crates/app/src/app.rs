@@ -2150,6 +2150,43 @@ mod tests {
         assert_ne!(first, second);
     }
 
+    /// A large JSON record selected, shown as text and turned to page 2:
+    /// both a tree and a turned page are held.
+    fn json_detail_on_page_two() -> super::test_support::TestApp {
+        let mut a = reading_app_with(vec![json_rec(0, 0, many_rows())]);
+        let _ = a.update(Message::SelectRecord(0, 0));
+        let _ = a.update(Message::DetailMode(DetailMode::Text));
+        let _ = a.update(Message::DetailPage(1));
+        let r = a.reading.as_ref().unwrap();
+        assert!(r.tree.is_some());
+        assert_eq!(r.page_index, 1);
+        assert!(!r.detail.text().trim().is_empty());
+        a
+    }
+
+    fn assert_detail_dropped(a: &App) {
+        let r = a.reading.as_ref().unwrap();
+        assert!(r.selected.is_none());
+        assert!(r.tree.is_none());
+        assert_eq!((r.page_index, r.page_has_more), (0, false));
+        assert!(r.detail.text().trim().is_empty(), "{:?}", r.detail.text());
+    }
+
+    #[test]
+    fn another_decoder_drops_the_tree_and_the_page() {
+        let mut a = json_detail_on_page_two();
+        let _ = a.update(Message::DecoderChosen(DecoderChoice::ProtobufRaw));
+        assert_detail_dropped(&a);
+    }
+
+    #[test]
+    fn a_new_read_drops_the_tree_and_the_page() {
+        let mut a = json_detail_on_page_two();
+        let _ = a.update(Message::ReadStart);
+        assert_eq!(a.reading.as_ref().unwrap().status, ReadStatus::Running);
+        assert_detail_dropped(&a);
+    }
+
     /// Iced keeps widget state (scroll offsets among it) by position: the
     /// window content must stay the same child whether error bars are shown
     /// or not, or a notice would reset every list while the stored offsets
