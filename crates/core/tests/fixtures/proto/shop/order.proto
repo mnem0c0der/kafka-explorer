@@ -1,0 +1,13 @@
+syntax = "proto3";
+package shop.v1;
+import "google/protobuf/timestamp.proto";
+import "shop/money.proto";
+enum Status { STATUS_UNSPECIFIED = 0; STATUS_PAID = 1; }
+message Order {
+  int64 id = 1;
+  string customer = 2;
+  Status status = 3;
+  Money total = 4;
+  google.protobuf.Timestamp created_at = 5;
+  bytes blob = 6;
+}

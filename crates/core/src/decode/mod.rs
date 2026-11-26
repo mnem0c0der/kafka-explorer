@@ -1,8 +1,10 @@
 //! Value decoding: the `Decoded` type, the "auto" decoder and the text filter.
 
 mod raw;
+mod schema;
 
 pub use raw::decode_raw;
+pub use schema::{Decoder, SchemaSet};
 
 /// Fixed overhead charged per value by [`Decoded::approx_bytes`].
 const ENUM_OVERHEAD: usize = std::mem::size_of::<Decoded>();
