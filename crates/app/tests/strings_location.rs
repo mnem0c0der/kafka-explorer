@@ -130,8 +130,13 @@ fn is_cyrillic(ch: char) -> bool {
 
 /// A user-visible literal: any Cyrillic, the "no value" dash, the `null` word
 /// and a decode-failure mark. Decorative glyphs (arrows, separators, `×`) are not words.
-fn is_visible(text: &str) -> bool {
-    text.chars().any(is_cyrillic) || text == "—" || text == "null" || text.starts_with('⚠')
+fn is_visible(text: &str, file: &str) -> bool {
+    // The JSON highlighter matches the grammar keyword `null`; it is not display text.
+    let null_is_ui = file != "json_highlight.rs";
+    text.chars().any(is_cyrillic)
+        || text == "—"
+        || (null_is_ui && text == "null")
+        || text.starts_with('⚠')
 }
 
 fn scan(dir: &str, allowed: &[&str]) -> Vec<String> {
@@ -146,7 +151,7 @@ fn scan(dir: &str, allowed: &[&str]) -> Vec<String> {
         }
         let src = fs::read_to_string(&file).unwrap();
         for (line, text) in literals(&src) {
-            if is_visible(&text) {
+            if is_visible(&text, &name) {
                 offenders.push(format!("{}:{line}: {text}", file.display()));
             }
         }
@@ -174,7 +179,8 @@ fn scanner_ignores_comments_raw_strings_and_lifetimes() {
     assert!(found[0].1.contains("сырая"));
     assert!(literals("// \"тест\"\nlet a = 1; /* \"ещё\" */").is_empty());
     assert_eq!(literals("let a = \"a\\\"б\";").len(), 1);
-    assert!(is_visible("—") && is_visible("null") && is_visible("⚠ x") && !is_visible("▾"));
+    assert!(is_visible("—", "a.rs") && is_visible("null", "a.rs") && is_visible("⚠ x", "a.rs"));
+    assert!(!is_visible("▾", "a.rs") && !is_visible("null", "json_highlight.rs"));
 }
 
 #[test]
@@ -184,5 +190,19 @@ fn visible_literals_live_only_in_strings_rs() {
         offenders.is_empty(),
         "строки вне strings.rs:\n{}",
         offenders.join("\n")
+    );
+}
+
+#[test]
+fn json_highlighter_does_not_depend_on_the_display_constant() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/view/json_highlight.rs");
+    let src = fs::read_to_string(path).unwrap();
+    assert!(
+        !src.contains("NULL_VALUE"),
+        "json_highlight.rs must not use strings::NULL_VALUE"
+    );
+    assert!(
+        !src.contains("strings::"),
+        "json_highlight.rs must not use display strings"
     );
 }

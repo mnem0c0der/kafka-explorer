@@ -8,8 +8,6 @@ use std::ops::Range;
 use iced::advanced::text::highlighter::{Format, Highlighter};
 use iced::{Font, Theme};
 
-use crate::strings;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {
     Key,
@@ -98,8 +96,8 @@ pub fn tokens(line: &str) -> Vec<(Range<usize>, Token)> {
                 while i < bytes.len() && bytes[i].is_ascii_lowercase() {
                     i += 1;
                 }
-                let word = &line[start..i];
-                if matches!(word, "true" | "false") || word == strings::NULL_VALUE {
+                // The JSON grammar keyword (serde always writes it), not a display text.
+                if matches!(&line[start..i], "true" | "false" | "null") {
                     out.push((start..i, Token::Literal));
                 }
             }
@@ -137,6 +135,11 @@ mod tests {
             ]
         );
         assert_eq!(kinds("  ],"), vec![]);
+    }
+
+    #[test]
+    fn json_null_keyword_is_a_literal_token() {
+        assert_eq!(kinds("null"), vec![("null", Token::Literal)]);
     }
 
     #[test]
