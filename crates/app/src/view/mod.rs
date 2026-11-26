@@ -1,5 +1,6 @@
 //! Drawing code. State lives in `crate::state` and `crate::app`.
 
+pub mod profile_form;
 pub mod sidebar;
 
 use iced::widget::{container, text};

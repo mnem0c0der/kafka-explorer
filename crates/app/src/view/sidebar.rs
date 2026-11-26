@@ -1,7 +1,10 @@
-//! Left column: profiles and, under a connected one, its topics and groups.
+//! Left column: profiles and, under a connected one, its topics and groups;
+//! below them the "new profile" button and the Protobuf schema folders.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{
+    button, checkbox, column, container, row, rule, scrollable, space, text, text_input,
+};
 use iced::{Alignment, Element, Length};
 
 use crate::app::{App, Message};
@@ -28,11 +31,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
         column(profiles).spacing(12).into()
     };
     // `spacing` embeds the scrollbars beside the content instead of over it.
-    container(
+    container(column![
         scrollable(container(content).padding(8))
             .spacing(2)
             .height(Length::Fill),
-    )
+        rule::horizontal(1),
+        footer(app),
+    ])
     .width(WIDTH)
     .height(Length::Fill)
     .into()
@@ -55,6 +60,9 @@ fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<
     };
     let header = row![
         title,
+        button(text(strings::EDIT_PROFILE_BUTTON).size(ROW_TEXT_SIZE))
+            .on_press(Message::EditProfile(name.to_string()))
+            .style(button::text),
         button(text(label).size(ROW_TEXT_SIZE))
             .on_press(action)
             .style(button::secondary)
@@ -262,4 +270,59 @@ fn list_row<'a>(
         .padding([0, 6])
         .clip(true)
         .into()
+}
+
+/// The "new profile" button and the schema folders section.
+fn footer(app: &App) -> Element<'_, Message> {
+    let small = |label: &'static str, message: Message| {
+        button(text(label).size(ROW_TEXT_SIZE))
+            .on_press(message)
+            .style(button::secondary)
+    };
+    let dirs: Element<'_, Message> = if app.settings.proto_dirs.is_empty() {
+        text(strings::NO_PROTO_DIRS)
+            .size(ROW_TEXT_SIZE)
+            .style(text::secondary)
+            .into()
+    } else {
+        column(app.settings.proto_dirs.iter().map(|dir| {
+            row![
+                container(
+                    text(dir.display().to_string())
+                        .size(11)
+                        .wrapping(Wrapping::WordOrGlyph)
+                )
+                .width(Length::Fill),
+                button(text(strings::REMOVE).size(ROW_TEXT_SIZE))
+                    .on_press(Message::RemoveProtoDir(dir.clone()))
+                    .style(button::text)
+                    .padding([0, 6]),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        }))
+        .spacing(4)
+        .into()
+    };
+    column![
+        small(strings::NEW_PROFILE_BUTTON, Message::NewProfile),
+        text(strings::SCHEMAS).size(14),
+        dirs,
+        row![
+            small(strings::ADD_PROTO_DIR, Message::AddProtoDir),
+            small(strings::RELOAD_SCHEMAS, Message::ReloadSchemas),
+        ]
+        .spacing(4),
+        text(format!(
+            "{} {}",
+            strings::TYPES_FOUND,
+            app.schemas.message_types().len()
+        ))
+        .size(ROW_TEXT_SIZE)
+        .style(text::secondary),
+    ]
+    .spacing(6)
+    .padding(8)
+    .into()
 }

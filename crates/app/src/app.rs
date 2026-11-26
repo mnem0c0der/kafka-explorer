@@ -6,29 +6,37 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::task::Handle;
-use iced::widget::{column, container, row, rule, text};
+use iced::widget::{column, container, row, rule, text, text_editor};
 use iced::{Element, Length, Task};
 use kafka_explorer_core::{
     Cluster, Error, GroupSummary, SchemaSet, SecretStore, Security, Settings, TopicSummary,
 };
 
-use crate::state::{ClusterState, Connection, ListKind, Load, Masked, Selection};
+use crate::state::{
+    ClusterState, Connection, FormField, ListKind, Load, Masked, ProfileForm, Selection,
+};
 use crate::{strings, view};
 
 pub struct App {
     pub settings: Settings,
-    #[allow(dead_code)] // Saved to by the profile form (Task 14).
     pub settings_path: PathBuf,
     /// Set when the settings file could not be read; while set, settings are never saved.
     pub settings_error: Option<String>,
     pub secrets: Arc<dyn SecretStore>,
-    #[allow(dead_code)] // Used by the reading panel's decoders (Task 15).
     pub schemas: SchemaSet,
     pub schema_error: Option<String>,
     pub clusters: BTreeMap<String, ClusterState>,
     pub selection: Selection,
+    /// The profile form in the right pane, while a profile is created or edited.
+    pub form: Option<ProfileForm>,
+    /// The profile whose delete button was pressed once; the next press deletes it.
+    pub delete_armed: Option<String>,
+    /// The last failed action (e.g. a blocked save); cleared by the next user action.
+    pub notice: Option<String>,
     /// Abort handles of each profile's running network tasks (connect, list loads).
     pending: HashMap<String, Vec<Handle>>,
+    /// The form's running connection check.
+    pub(crate) form_test: Option<Handle>,
 }
 
 /// `Debug` is written by hand so the typed password is never printed.
@@ -49,6 +57,22 @@ pub enum Message {
     SelectGroup(String, String),
     /// A profile's topic or group list was scrolled to this vertical offset.
     ListScrolled(String, ListKind, f32),
+    NewProfile,
+    EditProfile(String),
+    /// First press of the delete button; `DeleteProfile` is the confirmation.
+    ArmDelete(String),
+    DeleteProfile(String),
+    FormChanged(FormField),
+    /// An action of the form's extra-parameters editor.
+    FormExtraAction(text_editor::Action),
+    FormTest,
+    FormTested(Result<(), Error>),
+    FormSave,
+    FormCancel,
+    AddProtoDir,
+    ProtoDirPicked(Option<PathBuf>),
+    RemoveProtoDir(PathBuf),
+    ReloadSchemas,
 }
 
 impl fmt::Debug for Message {
@@ -77,7 +101,37 @@ impl fmt::Debug for Message {
                 .field(k)
                 .field(y)
                 .finish(),
+            // `FormField`'s own `Debug` masks the password.
+            Message::FormChanged(v) => f.debug_tuple("FormChanged").field(v).finish(),
+            Message::NewProfile => f.write_str("NewProfile"),
+            Message::EditProfile(p) => f.debug_tuple("EditProfile").field(p).finish(),
+            Message::ArmDelete(p) => f.debug_tuple("ArmDelete").field(p).finish(),
+            Message::DeleteProfile(p) => f.debug_tuple("DeleteProfile").field(p).finish(),
+            Message::FormExtraAction(a) => f.debug_tuple("FormExtraAction").field(a).finish(),
+            Message::FormTest => f.write_str("FormTest"),
+            Message::FormTested(r) => f.debug_tuple("FormTested").field(r).finish(),
+            Message::FormSave => f.write_str("FormSave"),
+            Message::FormCancel => f.write_str("FormCancel"),
+            Message::AddProtoDir => f.write_str("AddProtoDir"),
+            Message::ProtoDirPicked(d) => f.debug_tuple("ProtoDirPicked").field(d).finish(),
+            Message::RemoveProtoDir(d) => f.debug_tuple("RemoveProtoDir").field(d).finish(),
+            Message::ReloadSchemas => f.write_str("ReloadSchemas"),
         }
+    }
+}
+
+impl Message {
+    /// Results of background work, as opposed to something the user did.
+    fn is_background(&self) -> bool {
+        matches!(
+            self,
+            Message::Connected(..)
+                | Message::TopicsLoaded(..)
+                | Message::GroupsLoaded(..)
+                | Message::ListScrolled(..)
+                | Message::FormTested(_)
+                | Message::ProtoDirPicked(_)
+        )
     }
 }
 
@@ -90,7 +144,7 @@ impl App {
         };
         let (schemas, schema_error) = match SchemaSet::load(&settings.proto_dirs) {
             Ok(s) => (s, None),
-            Err(e) => (SchemaSet::empty(), Some(e.to_string())),
+            Err(e) => (SchemaSet::empty(), Some(schema_error_text(&e))),
         };
         let clusters = settings
             .profiles
@@ -106,11 +160,21 @@ impl App {
             schema_error,
             clusters,
             selection: Selection::None,
+            form: None,
+            delete_armed: None,
+            notice: None,
             pending: HashMap::new(),
+            form_test: None,
         }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if !message.is_background() {
+            self.notice = None;
+            if !matches!(message, Message::ArmDelete(_) | Message::DeleteProfile(_)) {
+                self.delete_armed = None;
+            }
+        }
         match message {
             Message::ToggleProfile(name) => {
                 if let Some(c) = self.clusters.get_mut(&name) {
@@ -199,23 +263,100 @@ impl App {
                 }
                 Task::none()
             }
+            Message::NewProfile => {
+                self.open_form(ProfileForm::new());
+                Task::none()
+            }
+            Message::EditProfile(name) => {
+                if let Some(p) = self.settings.profiles.iter().find(|p| p.name == name) {
+                    self.open_form(ProfileForm::edit(p));
+                }
+                Task::none()
+            }
+            Message::ArmDelete(name) => {
+                self.delete_armed = Some(name);
+                Task::none()
+            }
+            Message::DeleteProfile(name) => {
+                self.delete_profile(name);
+                Task::none()
+            }
+            Message::FormChanged(field) => {
+                self.edit_form(|f| f.apply(field));
+                Task::none()
+            }
+            Message::FormExtraAction(action) => {
+                self.edit_form(|f| f.edit_extra(action));
+                Task::none()
+            }
+            Message::FormTest => self.form_test(),
+            Message::FormTested(result) => {
+                if let Some(form) = &mut self.form
+                    && form.test == Load::Loading
+                {
+                    form.test = loaded(result);
+                }
+                Task::none()
+            }
+            Message::FormSave => {
+                self.form_save();
+                Task::none()
+            }
+            Message::FormCancel => {
+                self.close_form();
+                Task::none()
+            }
+            Message::AddProtoDir => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title(strings::PICK_PROTO_DIR)
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                Message::ProtoDirPicked,
+            ),
+            Message::ProtoDirPicked(Some(dir)) => {
+                if !self.settings.proto_dirs.contains(&dir) {
+                    let mut dirs = self.settings.proto_dirs.clone();
+                    dirs.push(dir);
+                    self.set_proto_dirs(dirs);
+                }
+                Task::none()
+            }
+            Message::ProtoDirPicked(None) => Task::none(),
+            Message::RemoveProtoDir(dir) => {
+                let mut dirs = self.settings.proto_dirs.clone();
+                dirs.retain(|d| *d != dir);
+                self.set_proto_dirs(dirs);
+                Task::none()
+            }
+            Message::ReloadSchemas => {
+                self.reload_schemas();
+                Task::none()
+            }
         }
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let right: Element<'_, Message> = match &self.form {
+            Some(form) => view::profile_form::view(self, form),
+            None => container(text(strings::NOTHING_SELECTED))
+                .center(Length::Fill)
+                .into(),
+        };
         let main = row![
             view::sidebar::view(self),
             rule::vertical(1),
-            container(text(strings::NOTHING_SELECTED))
-                .center(Length::Fill)
-                .width(Length::Fill),
+            container(right).width(Length::Fill),
         ]
         .height(Length::Fill);
-        let errors: Vec<Element<'_, Message>> = [&self.settings_error, &self.schema_error]
-            .into_iter()
-            .flatten()
-            .map(|e| view::error_bar(e))
-            .collect();
+        let errors: Vec<Element<'_, Message>> =
+            [&self.settings_error, &self.schema_error, &self.notice]
+                .into_iter()
+                .flatten()
+                .map(|e| view::error_bar(e))
+                .collect();
         column(errors).push(main).into()
     }
 
@@ -321,12 +462,74 @@ impl App {
             handle.abort();
         }
     }
+
+    /// Drops a profile's connection, running tasks and selection.
+    pub(crate) fn forget_cluster(&mut self, name: &str) {
+        self.cancel_pending(name);
+        self.clusters.remove(name);
+        if self.selection.profile() == Some(name) {
+            self.selection = Selection::None;
+        }
+    }
+
+    /// Writes `settings` and adopts them, unless the file could not be read at start.
+    pub(crate) fn save_settings(&mut self, settings: Settings) -> Result<(), String> {
+        if self.settings_error.is_some() {
+            return Err(strings::SETTINGS_READ_ONLY.to_string());
+        }
+        settings
+            .save(&self.settings_path)
+            .map_err(|e| e.to_string())?;
+        self.settings = settings;
+        Ok(())
+    }
+
+    /// Saves the folder list and reloads the schemas from it.
+    fn set_proto_dirs(&mut self, proto_dirs: Vec<PathBuf>) {
+        let settings = Settings {
+            proto_dirs,
+            ..self.settings.clone()
+        };
+        match self.save_settings(settings) {
+            Ok(()) => self.reload_schemas(),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// On error the previous schemas stay in use and the error is shown.
+    fn reload_schemas(&mut self) {
+        match SchemaSet::load(&self.settings.proto_dirs) {
+            Ok(schemas) => {
+                self.schemas = schemas;
+                self.schema_error = None;
+            }
+            Err(e) => self.schema_error = Some(schema_error_text(&e)),
+        }
+    }
 }
 
 fn loaded<T>(result: Result<T, Error>) -> Load<T> {
     match result {
         Ok(v) => Load::Ready(v),
         Err(e) => Load::Failed(e.to_string()),
+    }
+}
+
+/// A schema error with the file and line it points to, when known.
+fn schema_error_text(e: &Error) -> String {
+    match e {
+        Error::Schema {
+            file: Some(file),
+            line,
+            ..
+        } => {
+            let at = match line {
+                Some(l) => format!("{}:{l}", file.display()),
+                None => file.display().to_string(),
+            };
+            format!("{at}: {e}")
+        }
+        _ => e.to_string(),
     }
 }
 
@@ -404,11 +607,17 @@ pub mod test_support {
 mod tests {
     use std::sync::Arc;
 
-    use kafka_explorer_core::{Error, MemoryStore, TopicSummary};
+    use std::path::{Path, PathBuf};
+
+    use kafka_explorer_core::{DecoderChoice, Error, MemoryStore, Security, TopicSummary};
 
     use super::test_support::{app_with, plain, sasl};
     use super::{App, Message};
-    use crate::state::{Connection, Load, Selection};
+    use crate::state::{Connection, FormField, Load, Selection};
+
+    fn core_fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures")
+    }
 
     #[test]
     fn message_debug_hides_password() {
@@ -561,5 +770,144 @@ mod tests {
         assert!(a.settings_error.is_some());
         assert!(a.settings.profiles.is_empty());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "profiles = [[[");
+    }
+
+    #[test]
+    fn message_debug_hides_form_password() {
+        let m = Message::FormChanged(FormField::Password("s3cret".into()));
+        let out = format!("{m:?}");
+        assert!(!out.contains("s3cret"), "{out}");
+        assert!(out.contains("FormChanged"), "{out}");
+    }
+
+    #[test]
+    fn save_writes_settings_and_password_but_not_password_to_file() {
+        let mut a = app_with(vec![]);
+        let _ = a.update(Message::NewProfile);
+        let f = a.form.as_mut().unwrap();
+        f.name = "stage".into();
+        f.bootstrap_servers = "h:9093".into();
+        f.security = Security::SaslPlaintext;
+        f.username = "u".into();
+        f.password = "s3cret".into();
+        let _ = a.update(Message::FormSave);
+        assert!(a.form.is_none());
+        assert_eq!(a.settings.profiles[0].name, "stage");
+        assert_eq!(a.secrets.get("stage").unwrap(), Some("s3cret".into()));
+        assert!(
+            !std::fs::read_to_string(&a.settings_path)
+                .unwrap()
+                .contains("s3cret")
+        );
+    }
+
+    #[test]
+    fn invalid_form_keeps_form_open_with_error() {
+        let mut a = app_with(vec![]);
+        let _ = a.update(Message::NewProfile);
+        let _ = a.update(Message::FormSave);
+        assert!(a.form.as_ref().unwrap().error.is_some());
+        assert!(a.settings.profiles.is_empty());
+    }
+
+    #[test]
+    fn rename_moves_password_and_topic_decoders_survive() {
+        let mut p = sasl("old");
+        p.topic_decoders
+            .insert("orders".into(), DecoderChoice::ProtobufRaw);
+        let mut a = app_with(vec![p]);
+        a.secrets.set("old", "pw").unwrap();
+        let _ = a.update(Message::EditProfile("old".into()));
+        a.form.as_mut().unwrap().name = "new".into();
+        let _ = a.update(Message::FormSave);
+        assert_eq!(a.secrets.get("old").unwrap(), None);
+        assert_eq!(a.secrets.get("new").unwrap(), Some("pw".into()));
+        assert_eq!(a.settings.profiles[0].topic_decoders.len(), 1);
+    }
+
+    #[test]
+    fn saving_an_edited_profile_disconnects_it() {
+        let mut a = app_with(vec![plain("local")]);
+        let _ = a.update(Message::Connect("local".into()));
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::EditProfile("local".into()));
+        a.form.as_mut().unwrap().bootstrap_servers = "other:9092".into();
+        let _ = a.update(Message::FormSave);
+        assert!(matches!(
+            a.clusters["local"].connection,
+            Connection::Disconnected
+        ));
+        assert_eq!(a.selection, Selection::None);
+        assert_eq!(a.settings.profiles[0].bootstrap_servers, "other:9092");
+    }
+
+    #[test]
+    fn delete_removes_profile_password_and_connection() {
+        let mut a = app_with(vec![sasl("stage")]);
+        a.secrets.set("stage", "pw").unwrap();
+        let _ = a.update(Message::DeleteProfile("stage".into()));
+        assert!(a.settings.profiles.is_empty());
+        assert!(!a.clusters.contains_key("stage"));
+        assert_eq!(a.secrets.get("stage").unwrap(), None);
+        let on_disk = kafka_explorer_core::Settings::load(&a.settings_path).unwrap();
+        assert!(on_disk.profiles.is_empty());
+    }
+
+    #[test]
+    fn delete_must_be_armed_and_other_actions_disarm() {
+        let mut a = app_with(vec![plain("local")]);
+        let _ = a.update(Message::EditProfile("local".into()));
+        let _ = a.update(Message::ArmDelete("local".into()));
+        assert_eq!(a.delete_armed.as_deref(), Some("local"));
+        let _ = a.update(Message::FormChanged(FormField::Name("x".into())));
+        assert_eq!(a.delete_armed, None);
+        let _ = a.update(Message::ArmDelete("local".into()));
+        let _ = a.update(Message::ToggleProfile("local".into()));
+        assert_eq!(a.delete_armed, None);
+        assert_eq!(a.settings.profiles.len(), 1);
+        let _ = a.update(Message::ArmDelete("local".into()));
+        let _ = a.update(Message::DeleteProfile("local".into()));
+        assert!(a.settings.profiles.is_empty());
+        assert!(a.form.is_none());
+        assert_eq!(a.delete_armed, None);
+    }
+
+    #[test]
+    fn nothing_is_written_while_settings_are_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, "profiles = [[[").unwrap();
+        let mut a = App::new(p.clone(), Arc::new(MemoryStore::default()));
+        let _ = a.update(Message::NewProfile);
+        let f = a.form.as_mut().unwrap();
+        f.name = "local".into();
+        f.bootstrap_servers = "h:1".into();
+        let _ = a.update(Message::FormSave);
+        assert!(a.form.as_ref().unwrap().error.is_some());
+        assert!(a.settings.profiles.is_empty());
+        let _ = a.update(Message::FormCancel);
+        let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
+        assert!(a.settings.proto_dirs.is_empty());
+        assert!(a.notice.is_some());
+        let _ = a.update(Message::DeleteProfile("local".into()));
+        assert!(a.notice.is_some());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "profiles = [[[");
+    }
+
+    #[test]
+    fn schema_error_is_shown_and_previous_schemas_kept() {
+        let mut a = app_with(vec![]);
+        let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
+        assert_eq!(a.schemas.message_types().len(), 2);
+        assert!(a.schema_error.is_none());
+        let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("bad"))));
+        assert!(a.schema_error.as_deref().unwrap().contains("broken.proto"));
+        assert_eq!(a.schemas.message_types().len(), 2);
+        assert_eq!(a.settings.proto_dirs.len(), 2);
+        let _ = a.update(Message::RemoveProtoDir(core_fixtures().join("bad")));
+        assert!(a.schema_error.is_none());
+        assert_eq!(a.settings.proto_dirs.len(), 1);
+        let on_disk = kafka_explorer_core::Settings::load(&a.settings_path).unwrap();
+        assert_eq!(on_disk.proto_dirs, vec![core_fixtures().join("proto")]);
     }
 }

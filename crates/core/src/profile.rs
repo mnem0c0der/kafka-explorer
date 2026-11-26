@@ -6,11 +6,15 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 
 /// Ключи librdkafka, которые профиль не вправе переопределять через `extra`.
-pub const FORBIDDEN_EXTRA: [&str; 4] = [
+/// Пароли среди них: `extra` пишется в файл настроек открытым текстом.
+pub const FORBIDDEN_EXTRA: [&str; 7] = [
     "group.id",
     "enable.auto.commit",
     "enable.auto.offset.store",
     "bootstrap.servers",
+    "sasl.password",
+    "ssl.key.password",
+    "ssl.keystore.password",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -322,6 +326,9 @@ mod tests {
             p.client_config(None).unwrap().get("socket.timeout.ms"),
             Some("5000")
         );
+        for k in ["sasl.password", "ssl.key.password", "ssl.keystore.password"] {
+            assert!(FORBIDDEN_EXTRA.contains(&k), "{k}");
+        }
         for k in FORBIDDEN_EXTRA {
             let mut p = sample();
             p.extra.insert(k.into(), "x".into());
