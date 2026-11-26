@@ -465,14 +465,14 @@ mod tests {
         let mut a = app_with(vec![plain("a"), plain("b")]);
         show_lists(&mut a, "a");
         show_lists(&mut a, "b");
-        let mut tree = Tree::new(&view(&a));
+        let mut tree = Tree::new(view(&a));
         let lists = scrollables(&tree);
         // The sidebar, a's topics and groups, b's topics and groups.
         assert_eq!(lists.len(), 5);
         node_at(&mut tree, &lists[3]).state = tree::State::new(Marker("b-topics"));
         let _ = a.update(Message::DeleteProfile("a".into()));
         assert_eq!(a.clusters.keys().collect::<Vec<_>>(), ["b"]);
-        tree.diff(&view(&a));
+        tree.diff(view(&a));
         let lists = scrollables(&tree);
         assert_eq!(lists.len(), 3);
         assert_eq!(
@@ -485,7 +485,7 @@ mod tests {
     fn a_profiles_list_state_follows_it_when_a_profile_is_created_before_it() {
         let mut a = app_with(vec![plain("b")]);
         show_lists(&mut a, "b");
-        let mut tree = Tree::new(&view(&a));
+        let mut tree = Tree::new(view(&a));
         let lists = scrollables(&tree);
         assert_eq!(lists.len(), 3);
         node_at(&mut tree, &lists[1]).state = tree::State::new(Marker("b-topics"));
@@ -494,7 +494,7 @@ mod tests {
         let _ = a.update(Message::FormSave);
         assert_eq!(a.clusters.keys().collect::<Vec<_>>(), ["a", "b"]);
         show_lists(&mut a, "a");
-        tree.diff(&view(&a));
+        tree.diff(view(&a));
         let lists = scrollables(&tree);
         assert_eq!(lists.len(), 5);
         // a's lists are new; b's keep b's state.
