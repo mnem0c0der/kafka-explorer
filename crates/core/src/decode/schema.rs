@@ -53,6 +53,60 @@ impl SchemaSet {
         })
     }
 
+    /// Like `load`, but a folder or file that fails does not take the rest
+    /// with it: what compiles is kept and every failure is returned. A file
+    /// fails with its imports (an import nobody added, a syntax error, a type
+    /// defined twice).
+    pub fn load_lenient(dirs: &[PathBuf]) -> (SchemaSet, Vec<Error>) {
+        let mut failures = Vec::new();
+        let mut roots = Vec::new();
+        let mut names = Vec::new();
+        for dir in dirs {
+            if !dir.is_dir() {
+                failures.push(schema_error(
+                    None,
+                    None,
+                    format!("Папка не найдена: {}", dir.display()),
+                ));
+                continue;
+            }
+            let mut found = Vec::new();
+            match collect_protos(dir, dir, &mut found) {
+                Ok(()) => {
+                    roots.push(dir.clone());
+                    names.extend(found);
+                }
+                Err(e) => failures.push(e),
+            }
+        }
+        if names.is_empty() {
+            return (SchemaSet::empty(), failures);
+        }
+        names.sort();
+        names.dedup();
+
+        let mut compiler = match protox::Compiler::new(&roots) {
+            Ok(c) => c,
+            Err(e) => {
+                failures.push(compile_error(&e, &roots));
+                return (SchemaSet::empty(), failures);
+            }
+        };
+        compiler.include_imports(true);
+        // One file at a time on one compiler: a file that fails adds nothing
+        // to the pool (protox adds a file only after its imports, and the
+        // pool rolls back a failed addition), the files before and after it stay.
+        for name in &names {
+            if let Err(e) = compiler.open_file(name) {
+                failures.push(compile_error(&e, &roots));
+            }
+        }
+        let set = SchemaSet {
+            pool: compiler.descriptor_pool(),
+        };
+        (set, failures)
+    }
+
     /// Full names of user message types, sorted; `google.protobuf.*` and
     /// synthetic map-entry types are left out.
     pub fn message_types(&self) -> Vec<String> {
@@ -262,6 +316,43 @@ mod tests {
             Err(Error::Schema { .. })
         ));
     }
+    #[test]
+    fn lenient_load_keeps_what_compiles() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(
+            t.path().join("good.proto"),
+            "syntax = \"proto3\";\npackage ok;\nmessage Good { int32 a = 1; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            t.path().join("needs_api.proto"),
+            "syntax = \"proto3\";\nimport \"google/api/annotations.proto\";\nmessage Api {}\n",
+        )
+        .unwrap();
+        let (set, failures) = SchemaSet::load_lenient(&[t.path().into()]);
+        assert_eq!(set.message_types(), vec!["ok.Good"]);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(matches!(&failures[0], Error::Schema { .. }));
+
+        // A syntax error, and the fixture tree next to it.
+        let (set, failures) =
+            SchemaSet::load_lenient(&[fixtures().join("proto"), fixtures().join("bad")]);
+        assert_eq!(set.message_types(), vec!["shop.v1.Money", "shop.v1.Order"]);
+        assert!(
+            matches!(&failures[..], [Error::Schema { file: Some(f), line: Some(2), .. }] if f.ends_with("broken.proto")),
+            "{failures:?}"
+        );
+
+        // A missing folder is a failure, the others still load.
+        let (set, failures) =
+            SchemaSet::load_lenient(&["/nonexistent/proto".into(), fixtures().join("proto")]);
+        assert_eq!(set.message_types().len(), 2);
+        assert_eq!(failures.len(), 1);
+
+        let (set, failures) = SchemaSet::load_lenient(&[]);
+        assert!(set.message_types().is_empty() && failures.is_empty());
+    }
+
     // Extra: user-input edge cases.
     #[test]
     fn non_utf8_missing_import_and_duplicates_are_schema_errors() {

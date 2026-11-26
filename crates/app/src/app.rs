@@ -210,10 +210,8 @@ impl App {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(e.to_string())),
         };
-        let (schemas, schema_error) = match SchemaSet::load(&settings.proto_dirs) {
-            Ok(s) => (s, None),
-            Err(e) => (SchemaSet::empty(), Some(schema_error_text(&e))),
-        };
+        let (schemas, failures) = SchemaSet::load_lenient(&settings.proto_dirs);
+        let schema_error = schema_failures_text(&failures);
         let clusters = settings
             .profiles
             .iter()
@@ -623,16 +621,12 @@ impl App {
         }
     }
 
-    /// On error the previous schemas stay in use and the error is shown.
+    /// The types that compile are used; the files that failed are shown.
     fn reload_schemas(&mut self) {
-        match SchemaSet::load(&self.settings.proto_dirs) {
-            Ok(schemas) => {
-                self.decoder_options = decoder_options(&schemas);
-                self.schemas = schemas;
-                self.schema_error = None;
-            }
-            Err(e) => self.schema_error = Some(schema_error_text(&e)),
-        }
+        let (schemas, failures) = SchemaSet::load_lenient(&self.settings.proto_dirs);
+        self.decoder_options = decoder_options(&schemas);
+        self.schemas = schemas;
+        self.schema_error = schema_failures_text(&failures);
     }
 }
 
@@ -641,6 +635,15 @@ fn loaded<T>(result: Result<T, Error>) -> Load<T> {
         Ok(v) => Load::Ready(v),
         Err(e) => Load::Failed(e.to_string()),
     }
+}
+
+/// The first schema failure in full, then how many more there are.
+fn schema_failures_text(failures: &[Error]) -> Option<String> {
+    let first = schema_error_text(failures.first()?);
+    Some(match failures.len() - 1 {
+        0 => first,
+        more => format!("{first}; {} {more}", strings::AND_MORE),
+    })
 }
 
 /// A schema error with the file and line it points to, when known.
@@ -1085,6 +1088,30 @@ mod tests {
         assert_eq!(a.settings.proto_dirs.len(), 1);
         let on_disk = kafka_explorer_core::Settings::load(&a.settings_path).unwrap();
         assert_eq!(on_disk.proto_dirs, vec![core_fixtures().join("proto")]);
+    }
+
+    #[test]
+    fn schema_failures_keep_the_types_that_compile() {
+        let broken = tempfile::tempdir().unwrap();
+        for name in ["a.proto", "b.proto", "c.proto"] {
+            std::fs::write(
+                broken.path().join(name),
+                "syntax = \"proto3\";\nmessage {\n",
+            )
+            .unwrap();
+        }
+        let mut a = app_with(vec![]);
+        let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
+        let _ = a.update(Message::ProtoDirPicked(Some(broken.path().to_path_buf())));
+        // The good folder's types are usable next to the broken folder.
+        assert_eq!(a.schemas.message_types().len(), 2);
+        let error = a.schema_error.as_deref().unwrap();
+        assert!(error.contains("a.proto"), "{error}");
+        assert!(
+            error.contains(&format!("{} 2", crate::strings::AND_MORE)),
+            "{error}"
+        );
+        assert!(!error.contains("b.proto"), "{error}");
     }
 
     #[test]

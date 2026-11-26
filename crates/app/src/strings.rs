@@ -70,6 +70,8 @@ pub const RELOAD_SCHEMAS: &str = "Перечитать схемы";
 pub const REMOVE: &str = "×";
 /// Followed by the number of message types, e.g. "найдено типов: 2".
 pub const TYPES_FOUND: &str = "найдено типов:";
+/// After the first schema failure: "и ещё N" more files failed.
+pub const AND_MORE: &str = "и ещё";
 
 pub const START_BEGINNING: &str = "С начала";
 pub const START_LAST_N: &str = "Последние N";
