@@ -479,22 +479,37 @@ impl App {
         let mut reading = Reading::new(&profile, &topic, decoder);
         // Events still in flight from the previous topic's reads never match.
         reading.run_id = self.next_run_id();
-        let task = match self.cluster_of(&profile) {
-            Some(cluster) => {
-                reading.bounds = Load::Loading;
-                let (p, t, query) = (profile.clone(), topic.clone(), topic.clone());
-                let (task, handle) = Task::perform(
-                    async move { cluster.partition_bounds(&query).await },
-                    move |r| Message::BoundsLoaded(p, t, r),
-                )
-                .abortable();
-                self.bounds_task = Some(handle);
-                task
-            }
-            None => Task::none(),
-        };
         self.reading = Some(reading);
-        Task::batch([task, snap_table_to_top()])
+        Task::batch([self.load_bounds(), snap_table_to_top()])
+    }
+
+    /// (Re)loads the panel's partition bounds; a running load is replaced.
+    fn load_bounds(&mut self) -> Task<Message> {
+        let Some(reading) = &self.reading else {
+            return Task::none();
+        };
+        let Some(cluster) = self.cluster_of(&reading.profile) else {
+            return Task::none();
+        };
+        if let Some(handle) = self.bounds_task.take() {
+            handle.abort();
+        }
+        let Some(reading) = &mut self.reading else {
+            return Task::none();
+        };
+        reading.bounds = Load::Loading;
+        let (p, t, query) = (
+            reading.profile.clone(),
+            reading.topic.clone(),
+            reading.topic.clone(),
+        );
+        let (task, handle) = Task::perform(
+            async move { cluster.partition_bounds(&query).await },
+            move |r| Message::BoundsLoaded(p, t, r),
+        )
+        .abortable();
+        self.bounds_task = Some(handle);
+        task
     }
 
     pub(crate) fn bounds_loaded(
@@ -593,7 +608,8 @@ impl App {
         if more {
             task
         } else {
-            Task::batch([task, snap_table_to_top()])
+            // «Читать» also refreshes the bounds line.
+            Task::batch([task, snap_table_to_top(), self.load_bounds()])
         }
     }
 
@@ -875,6 +891,36 @@ mod tests {
         let _ = a.update(crate::app::Message::ReadStart);
         let x = a.reading.as_ref().unwrap();
         assert_eq!((x.scanned, x.matched, x.page_base), (0, 0, (0, 0)));
+    }
+
+    #[test]
+    fn read_reloads_partition_bounds() {
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(crate::app::Message::SelectTopic("local".into(), "t".into()));
+        let bounds = vec![PartitionBounds {
+            partition: 0,
+            low: 0,
+            high: 5,
+        }];
+        let _ = a.update(crate::app::Message::BoundsLoaded(
+            "local".into(),
+            "t".into(),
+            Ok(bounds),
+        ));
+        assert!(matches!(a.reading.as_ref().unwrap().bounds, Load::Ready(_)));
+        let _ = a.update(crate::app::Message::ReadStart);
+        assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Loading);
+        let fresh = vec![PartitionBounds {
+            partition: 0,
+            low: 0,
+            high: 9,
+        }];
+        let _ = a.update(crate::app::Message::BoundsLoaded(
+            "local".into(),
+            "t".into(),
+            Ok(fresh.clone()),
+        ));
+        assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Ready(fresh));
     }
 
     #[test]

@@ -250,7 +250,8 @@ fn status_line(r: &Reading) -> Element<'_, Message> {
     line.into()
 }
 
-/// One clipped line with the low and high offsets of every partition.
+/// One line with the low and high offsets of every partition, scrolled
+/// sideways when it is wider than the panel.
 fn bounds_line(r: &Reading) -> Element<'_, Message> {
     let content = match &r.bounds {
         Load::Idle => return space().into(),
@@ -266,9 +267,14 @@ fn bounds_line(r: &Reading) -> Element<'_, Message> {
                 .style(text::secondary)
         }
     };
-    container(content.wrapping(Wrapping::None))
+    scrollable(content.wrapping(Wrapping::None))
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new()
+                .width(4)
+                .scroller_width(4)
+                .spacing(2),
+        ))
         .width(Length::Fill)
-        .clip(true)
         .into()
 }
 
