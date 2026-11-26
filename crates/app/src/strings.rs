@@ -133,6 +133,7 @@ pub const MIB: &str = "МиБ";
 pub const TAB_VALUE: &str = "Значение";
 pub const TAB_KEY: &str = "Ключ";
 pub const TAB_HEADERS: &str = "Заголовки";
+pub const COPY_ALL: &str = "Копировать целиком";
 pub const HEADER_NAME: &str = "Имя";
 pub const HEADER_VALUE: &str = "Значение";
 pub const NO_HEADERS: &str = "Заголовков нет";

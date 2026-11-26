@@ -19,16 +19,27 @@ pub enum Step {
     Toggle(String),
     NewProfile,
     EditProfile(String),
-    SelectTopic { profile: String, topic: String },
-    SelectGroup { profile: String, group: String },
+    SelectTopic {
+        profile: String,
+        topic: String,
+    },
+    SelectGroup {
+        profile: String,
+        group: String,
+    },
     RefreshLag,
     Read,
     More,
     Stop,
     Field(ReadField),
     Decoder(DecoderChoice),
-    SelectRecord { partition: i32, offset: i64 },
+    SelectRecord {
+        partition: i32,
+        offset: i64,
+    },
     Tab(DetailTab),
+    /// «Копировать целиком».
+    CopyDetail,
 }
 
 /// Parses a script; each step is either understood or returned as written.
@@ -104,6 +115,7 @@ fn parse_step(step: &str) -> Option<Step> {
                 offset: o.parse().ok()?,
             })
         }
+        "copy-detail" if arg.is_empty() => Some(Step::CopyDetail),
         "tab" => match arg {
             "value" => Some(Step::Tab(DetailTab::Value)),
             "key" => Some(Step::Tab(DetailTab::Key)),
@@ -150,6 +162,7 @@ fn step_task(step: Step) -> Task<Message> {
             Task::done(Message::SelectRecord(partition, offset))
         }
         Step::Tab(tab) => Task::done(Message::DetailTab(tab)),
+        Step::CopyDetail => Task::done(Message::CopyDetail),
     }
 }
 
@@ -235,6 +248,14 @@ mod tests {
                 Ok(Step::Tab(DetailTab::Key)),
                 Ok(Step::Tab(DetailTab::Headers)),
             ]
+        );
+    }
+
+    #[test]
+    fn parses_copy_detail() {
+        assert_eq!(
+            parse("copy-detail;copy-detail:x"),
+            vec![Ok(Step::CopyDetail), Err("copy-detail:x".into())]
         );
     }
 

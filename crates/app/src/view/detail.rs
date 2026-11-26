@@ -32,6 +32,9 @@ pub fn view(r: &Reading) -> Element<'_, Message> {
         tab(strings::TAB_VALUE, DetailTab::Value),
         tab(strings::TAB_KEY, DetailTab::Key),
         tab(strings::TAB_HEADERS, DetailTab::Headers),
+        button(text(strings::COPY_ALL).size(TEXT_SIZE))
+            .on_press(Message::CopyDetail)
+            .style(button::secondary),
         space::horizontal(),
         text(format!(
             "{} {} · {} {} · {}",

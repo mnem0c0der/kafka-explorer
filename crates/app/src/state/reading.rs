@@ -275,6 +275,17 @@ impl Reading {
         self.refresh_detail();
     }
 
+    /// The whole text of the selected record's current tab, uncut (for
+    /// «Копировать целиком»); built only when asked for.
+    pub fn full_detail_text(&self) -> Option<String> {
+        let r = self.selected_record()?;
+        Some(match self.tab {
+            DetailTab::Value => format::detail_text(&r.value),
+            DetailTab::Key => format::key_text_capped(r.key.as_deref(), usize::MAX).0,
+            DetailTab::Headers => headers_text(&r.headers, usize::MAX).0,
+        })
+    }
+
     /// Rebuilds the detail text for the selected record and tab.
     fn refresh_detail(&mut self) {
         let (text, cut) = match self.selected_record() {
@@ -650,6 +661,14 @@ impl App {
         }
     }
 
+    /// Writes the whole text of the detail tab to the clipboard.
+    pub(crate) fn copy_detail(&self) -> Task<Message> {
+        match self.reading.as_ref().and_then(Reading::full_detail_text) {
+            Some(text) => iced::clipboard::write(text),
+            None => Task::none(),
+        }
+    }
+
     /// Selection, scrolling and copying in the detail text; edits are dropped.
     pub(crate) fn detail_action(&mut self, action: text_editor::Action) {
         if let Some(r) = &mut self.reading
@@ -921,6 +940,26 @@ mod tests {
             Ok(fresh.clone()),
         ));
         assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Ready(fresh));
+    }
+
+    #[test]
+    fn full_detail_text_is_not_capped() {
+        let mut x = r();
+        let mut big = rec(0, 0);
+        big.value = kafka_explorer_core::Decoded::Text("v".repeat(3 * DETAIL_MAX_BYTES));
+        big.key = Some(vec![b'k'; 2 * DETAIL_MAX_BYTES]);
+        big.headers = vec![("h".into(), vec![b'x'; 2 * DETAIL_MAX_BYTES])];
+        x.window.push(big);
+        assert_eq!(x.full_detail_text(), None);
+        x.selected = Some((0, 0));
+        x.tab = DetailTab::Value;
+        assert_eq!(x.full_detail_text().unwrap().len(), 3 * DETAIL_MAX_BYTES);
+        x.tab = DetailTab::Key;
+        assert_eq!(x.full_detail_text().unwrap().len(), 2 * DETAIL_MAX_BYTES);
+        x.tab = DetailTab::Headers;
+        let headers = x.full_detail_text().unwrap();
+        assert!(headers.starts_with("h"), "{}", &headers[..20]);
+        assert!(headers.ends_with(&"x".repeat(2 * DETAIL_MAX_BYTES)));
     }
 
     #[test]

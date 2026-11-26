@@ -111,6 +111,8 @@ pub enum Message {
     DetailTab(DetailTab),
     /// Selection, scrolling or copying in the read-only detail text.
     DetailAction(text_editor::Action),
+    /// «Копировать целиком»: the whole text of the detail tab to the clipboard.
+    CopyDetail,
     DecoderChosen(DecoderChoice),
     /// The message table's vertical offset and viewport height.
     TableScrolled(f32, f32),
@@ -186,6 +188,7 @@ impl fmt::Debug for Message {
             Message::SelectRecord(p, o) => f.debug_tuple("SelectRecord").field(p).field(o).finish(),
             Message::DetailTab(t) => f.debug_tuple("DetailTab").field(t).finish(),
             Message::DetailAction(a) => f.debug_tuple("DetailAction").field(a).finish(),
+            Message::CopyDetail => f.write_str("CopyDetail"),
             Message::DecoderChosen(d) => f.debug_tuple("DecoderChosen").field(d).finish(),
             Message::TableScrolled(y, h) => {
                 f.debug_tuple("TableScrolled").field(y).field(h).finish()
@@ -454,6 +457,7 @@ impl App {
                 self.detail_action(action);
                 Task::none()
             }
+            Message::CopyDetail => self.copy_detail(),
             Message::DecoderChosen(choice) => self.decoder_chosen(choice),
             Message::TableScrolled(y, _height) => {
                 if let Some(r) = &mut self.reading {
