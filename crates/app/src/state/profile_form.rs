@@ -320,12 +320,21 @@ impl App {
         self.close_form();
 
         let mut password = Some(form.password).filter(|p| !p.is_empty());
+        // The old name's entry, removed only once the new one is stored.
+        let mut old_entry = None;
         if let Some(old) = form.original_name {
             self.forget_cluster(&old);
             if old != profile.name {
-                let moved = self.secrets.get(&old).ok().flatten();
-                let _ = self.secrets.delete(&old);
-                password = password.or(moved);
+                match self.secrets.get(&old) {
+                    Ok(moved) => {
+                        password = password.or(moved);
+                        old_entry = Some(old);
+                    }
+                    // Locked or denied: the old entry stays where it is.
+                    Err(e) => {
+                        self.notice = Some(format!("{} {e}", strings::PASSWORD_SAVE_FAILED));
+                    }
+                }
             }
         }
         self.clusters
@@ -337,8 +346,15 @@ impl App {
         } else {
             Ok(())
         };
-        if let Err(e) = stored {
-            self.notice = Some(format!("{} {e}", strings::PASSWORD_SAVE_FAILED));
+        match stored {
+            Ok(()) => {
+                if let Some(old) = old_entry {
+                    let _ = self.secrets.delete(&old);
+                }
+            }
+            Err(e) => {
+                self.notice = Some(format!("{} {e}", strings::PASSWORD_SAVE_FAILED));
+            }
         }
     }
 
@@ -442,6 +458,90 @@ mod tests {
         assert_eq!(f.sasl_mechanism, SaslMechanism::Plain);
         assert!(f.password.is_empty());
         assert_eq!(f.to_profile(&[p.clone()]).unwrap(), p);
+    }
+
+    use kafka_explorer_core::SecretStore as _;
+
+    /// A store over `MemoryStore` whose `get` or `set` can be made to fail.
+    #[derive(Default)]
+    struct FailingStore {
+        inner: kafka_explorer_core::MemoryStore,
+        fail_get: bool,
+        fail_set: bool,
+    }
+
+    impl kafka_explorer_core::SecretStore for FailingStore {
+        fn get(&self, profile: &str) -> kafka_explorer_core::Result<Option<String>> {
+            if self.fail_get {
+                return Err(kafka_explorer_core::Error::Other {
+                    detail: "locked".into(),
+                });
+            }
+            self.inner.get(profile)
+        }
+        fn set(&self, profile: &str, password: &str) -> kafka_explorer_core::Result<()> {
+            if self.fail_set {
+                return Err(kafka_explorer_core::Error::Other {
+                    detail: "denied".into(),
+                });
+            }
+            self.inner.set(profile, password)
+        }
+        fn delete(&self, profile: &str) -> kafka_explorer_core::Result<()> {
+            self.inner.delete(profile)
+        }
+        fn persistent(&self) -> bool {
+            false
+        }
+    }
+
+    /// Renames the SASL profile "old" (password "pw") to "new" over `store`.
+    fn rename_with(
+        store: FailingStore,
+    ) -> (
+        crate::app::test_support::TestApp,
+        std::sync::Arc<FailingStore>,
+    ) {
+        use crate::app::Message;
+        let store = std::sync::Arc::new(store);
+        store.inner.set("old", "pw").unwrap();
+        let mut a = crate::app::test_support::app_with(vec![crate::app::test_support::sasl("old")]);
+        a.secrets = store.clone();
+        let _ = a.update(Message::EditProfile("old".into()));
+        a.form.as_mut().unwrap().name = "new".into();
+        let _ = a.update(Message::FormSave);
+        (a, store)
+    }
+
+    #[test]
+    fn rename_keeps_old_password_when_storing_the_new_one_fails() {
+        let (a, store) = rename_with(FailingStore {
+            fail_set: true,
+            ..Default::default()
+        });
+        assert_eq!(a.secrets.get("old").unwrap(), Some("pw".into()));
+        assert_eq!(store.inner.get("new").unwrap(), None);
+        let notice = a.notice.as_deref().expect("notice");
+        assert!(
+            notice.contains(crate::strings::PASSWORD_SAVE_FAILED),
+            "{notice}"
+        );
+        assert!(!notice.contains("pw "), "{notice}");
+    }
+
+    #[test]
+    fn rename_keeps_old_password_when_reading_it_fails() {
+        let (a, store) = rename_with(FailingStore {
+            fail_get: true,
+            ..Default::default()
+        });
+        // `get` fails for every name in this store: look at the inner map.
+        assert_eq!(store.inner.get("old").unwrap(), Some("pw".into()));
+        let notice = a.notice.as_deref().expect("notice");
+        assert!(
+            notice.contains(crate::strings::PASSWORD_SAVE_FAILED),
+            "{notice}"
+        );
     }
 
     #[test]
