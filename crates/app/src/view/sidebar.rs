@@ -1,0 +1,259 @@
+//! Left column: profiles and, under a connected one, its topics and groups.
+
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Column, button, checkbox, column, container, row, scrollable, space, text, text_input,
+};
+use iced::{Alignment, Element, Length};
+
+use crate::app::{App, Message};
+use crate::state::{ClusterState, Connection, ListKind, Load, Selection};
+use crate::strings;
+use crate::virtual_list::{ROW_HEIGHT, visible_range};
+
+pub const WIDTH: f32 = 260.0;
+/// Tallest a topic or group list gets before it scrolls on its own.
+const MAX_LIST_HEIGHT: f32 = 320.0;
+const ROW_TEXT_SIZE: f32 = 13.0;
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let profiles: Vec<Element<'_, Message>> = app
+        .clusters
+        .iter()
+        .map(|(name, state)| profile(app, name, state))
+        .collect();
+    let content: Element<'_, Message> = if profiles.is_empty() {
+        text(strings::NO_PROFILES).into()
+    } else {
+        Column::from_vec(profiles).spacing(12).into()
+    };
+    container(scrollable(container(content).padding(8)).height(Length::Fill))
+        .width(WIDTH)
+        .height(Length::Fill)
+        .into()
+}
+
+fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a, Message> {
+    let arrow = if state.expanded { "▾" } else { "▸" };
+    let title = button(text(format!("{arrow} {name}")).wrapping(Wrapping::None))
+        .on_press(Message::ToggleProfile(name.to_string()))
+        .style(button::text)
+        .width(Length::Fill)
+        .clip(true);
+    let (label, action) = match &state.connection {
+        Connection::Disconnected => (strings::CONNECT, Message::Connect(name.to_string())),
+        Connection::Failed(_) => (strings::RETRY, Message::Connect(name.to_string())),
+        Connection::NeedsPassword { .. } | Connection::Connecting => {
+            (strings::CANCEL, Message::Disconnect(name.to_string()))
+        }
+        Connection::Connected(_) => (strings::DISCONNECT, Message::Disconnect(name.to_string())),
+    };
+    let header = row![
+        title,
+        button(text(label).size(ROW_TEXT_SIZE))
+            .on_press(action)
+            .style(button::secondary)
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    let mut body = column![header].spacing(6);
+    match &state.connection {
+        Connection::NeedsPassword { input } => {
+            body = body.push(
+                row![
+                    text_input(strings::PASSWORD, input)
+                        .secure(true)
+                        .on_input(move |v| Message::PasswordInput(name.to_string(), v))
+                        .on_submit(Message::PasswordSubmit(name.to_string())),
+                    button(text(strings::CONNECT).size(ROW_TEXT_SIZE))
+                        .on_press(Message::PasswordSubmit(name.to_string())),
+                ]
+                .spacing(4),
+            );
+        }
+        Connection::Connecting => body = body.push(text(strings::CONNECTING).size(ROW_TEXT_SIZE)),
+        Connection::Failed(message) => {
+            body = body.push(
+                text(message.as_str())
+                    .size(ROW_TEXT_SIZE)
+                    .style(text::danger),
+            );
+        }
+        Connection::Connected(_) if state.expanded => body = body.push(lists(app, name, state)),
+        Connection::Connected(_) | Connection::Disconnected => {}
+    }
+    body.into()
+}
+
+fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a, Message> {
+    let search = text_input(strings::SEARCH_TOPICS, &state.topic_search)
+        .on_input(move |v| Message::TopicSearch(name.to_string(), v))
+        .size(ROW_TEXT_SIZE);
+    let internal = checkbox(state.show_internal)
+        .label(strings::SHOW_INTERNAL)
+        .on_toggle(move |on| Message::ShowInternal(name.to_string(), on))
+        .text_size(ROW_TEXT_SIZE);
+    let refresh = button(text(strings::REFRESH).size(ROW_TEXT_SIZE))
+        .on_press(Message::Refresh(name.to_string()))
+        .style(button::secondary);
+
+    let selected_topic = match &app.selection {
+        Selection::Topic { profile, topic } if profile == name => Some(topic.as_str()),
+        _ => None,
+    };
+    let topics = state.visible_topics();
+    let topics_list = list_or_status(&state.topics, |_| {
+        virtual_list(
+            topics.len(),
+            state.topics_scroll,
+            |range| {
+                topics[range]
+                    .iter()
+                    .map(|t| {
+                        list_row(
+                            &t.name,
+                            format!("{} {}", t.partitions, strings::PARTITIONS_SHORT),
+                            selected_topic == Some(t.name.as_str()),
+                            Message::SelectTopic(name.to_string(), t.name.clone()),
+                        )
+                    })
+                    .collect()
+            },
+            move |y| Message::ListScrolled(name.to_string(), ListKind::Topics, y),
+        )
+    });
+
+    let selected_group = match &app.selection {
+        Selection::Group { profile, group } if profile == name => Some(group.as_str()),
+        _ => None,
+    };
+    let groups_list = list_or_status(&state.groups, |groups| {
+        virtual_list(
+            groups.len(),
+            state.groups_scroll,
+            |range| {
+                groups[range]
+                    .iter()
+                    .map(|g| {
+                        list_row(
+                            &g.name,
+                            format!("{} · {} {}", g.state, g.members, strings::MEMBERS_SHORT),
+                            selected_group == Some(g.name.as_str()),
+                            Message::SelectGroup(name.to_string(), g.name.clone()),
+                        )
+                    })
+                    .collect()
+            },
+            move |y| Message::ListScrolled(name.to_string(), ListKind::Groups, y),
+        )
+    });
+
+    column![
+        search,
+        row![internal, space::horizontal(), refresh].align_y(Alignment::Center),
+        section(strings::TOPICS, ready(&state.topics).map(|_| topics.len())),
+        topics_list,
+        section(strings::GROUPS, ready(&state.groups).map(<[_]>::len)),
+        groups_list,
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn ready<T>(load: &Load<Vec<T>>) -> Option<&[T]> {
+    match load {
+        Load::Ready(items) => Some(items),
+        _ => None,
+    }
+}
+
+fn section(title: &str, count: Option<usize>) -> Element<'_, Message> {
+    let label = match count {
+        Some(n) => format!("{title} ({n})"),
+        None => title.to_string(),
+    };
+    text(label).size(14).into()
+}
+
+/// The list when it is loaded and not empty; otherwise a status line.
+fn list_or_status<'a, T>(
+    load: &'a Load<Vec<T>>,
+    list: impl FnOnce(&'a [T]) -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    match load {
+        Load::Idle => space().into(),
+        Load::Loading => text(strings::LOADING).size(ROW_TEXT_SIZE).into(),
+        Load::Failed(message) => text(message.as_str())
+            .size(ROW_TEXT_SIZE)
+            .style(text::danger)
+            .into(),
+        Load::Ready(items) if items.is_empty() => text(strings::EMPTY_LIST)
+            .size(ROW_TEXT_SIZE)
+            .style(text::secondary)
+            .into(),
+        Load::Ready(items) => list(items),
+    }
+}
+
+/// A scrollable list of `total` rows of `ROW_HEIGHT` that builds only the rows
+/// near the viewport; spacers above and below keep the content height exact.
+fn virtual_list<'a>(
+    total: usize,
+    scroll_y: f32,
+    rows: impl FnOnce(std::ops::Range<usize>) -> Vec<Element<'a, Message>>,
+    on_scroll: impl Fn(f32) -> Message + 'a,
+) -> Element<'a, Message> {
+    if total == 0 {
+        return text(strings::EMPTY_LIST)
+            .size(ROW_TEXT_SIZE)
+            .style(text::secondary)
+            .into();
+    }
+    let content_h = total as f32 * ROW_HEIGHT;
+    let height = content_h.min(MAX_LIST_HEIGHT);
+    // The scrollable clamps its offset the same way when the list shrinks.
+    let scroll_y = scroll_y.min(content_h - height).max(0.0);
+    let range = visible_range(scroll_y, height, total);
+    let above = range.start as f32 * ROW_HEIGHT;
+    let below = (total - range.end) as f32 * ROW_HEIGHT;
+    let content = column![space().height(above)]
+        .extend(rows(range))
+        .push(space().height(below));
+    scrollable(content)
+        .height(height)
+        .on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y))
+        .into()
+}
+
+fn list_row<'a>(
+    name: &'a str,
+    detail: String,
+    selected: bool,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let content = row![
+        text(name)
+            .size(ROW_TEXT_SIZE)
+            .wrapping(Wrapping::None)
+            .width(Length::Fill),
+        text(detail)
+            .size(11)
+            .wrapping(Wrapping::None)
+            .style(text::secondary),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    button(content)
+        .on_press(on_press)
+        .style(if selected {
+            button::primary
+        } else {
+            button::text
+        })
+        .width(Length::Fill)
+        .height(ROW_HEIGHT)
+        .padding([0, 6])
+        .clip(true)
+        .into()
+}

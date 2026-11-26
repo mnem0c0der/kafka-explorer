@@ -1638,6 +1638,7 @@ dependencies = [
  "kafka-explorer-core",
  "rfd",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
