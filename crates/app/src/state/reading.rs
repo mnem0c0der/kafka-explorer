@@ -529,7 +529,15 @@ impl App {
             return Task::none();
         };
         let cluster = self.cluster_of(&reading.profile);
-        let decoder = self.schemas.decoder_for(&reading.decoder);
+        // A schema type is looked up only once the schemas have loaded.
+        let decoder =
+            if self.schemas_loading && matches!(reading.decoder, DecoderChoice::Protobuf { .. }) {
+                Err(strings::SCHEMAS_LOADING_WAIT.to_string())
+            } else {
+                self.schemas
+                    .decoder_for(&reading.decoder)
+                    .map_err(|e| e.to_string())
+            };
         let Some(reading) = &mut self.reading else {
             return Task::none();
         };
@@ -551,7 +559,7 @@ impl App {
         let decoder = match decoder {
             Ok(d) => d,
             Err(e) => {
-                reading.status = ReadStatus::Failed(e.to_string());
+                reading.status = ReadStatus::Failed(e);
                 return Task::none();
             }
         };

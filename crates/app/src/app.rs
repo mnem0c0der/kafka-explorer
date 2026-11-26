@@ -28,6 +28,10 @@ pub struct App {
     pub secrets: Arc<dyn SecretStore>,
     pub schemas: SchemaSet,
     pub schema_error: Option<String>,
+    /// A schema load is running (off the UI thread).
+    pub schemas_loading: bool,
+    /// Id of the schema load whose result is awaited; any other id is stale.
+    pub(crate) schema_request: u64,
     pub clusters: BTreeMap<String, ClusterState>,
     pub selection: Selection,
     /// The profile form in the right pane, while a profile is created or edited.
@@ -92,6 +96,9 @@ pub enum Message {
     ProtoDirPicked(Option<PathBuf>),
     RemoveProtoDir(PathBuf),
     ReloadSchemas,
+    /// The result of the schema load with this id: the types that compiled
+    /// and the files that failed.
+    SchemasLoaded(u64, Result<(SchemaSet, Vec<Error>), Error>),
     /// Partition bounds of (profile, topic).
     BoundsLoaded(String, String, Result<Vec<PartitionBounds>, Error>),
     ReadField(ReadField),
@@ -157,6 +164,14 @@ impl fmt::Debug for Message {
             Message::ProtoDirPicked(d) => f.debug_tuple("ProtoDirPicked").field(d).finish(),
             Message::RemoveProtoDir(d) => f.debug_tuple("RemoveProtoDir").field(d).finish(),
             Message::ReloadSchemas => f.write_str("ReloadSchemas"),
+            Message::SchemasLoaded(id, r) => f
+                .debug_tuple("SchemasLoaded")
+                .field(id)
+                .field(
+                    &r.as_ref()
+                        .map(|(s, failed)| (s.message_types().len(), failed.len())),
+                )
+                .finish(),
             Message::BoundsLoaded(p, t, r) => f
                 .debug_tuple("BoundsLoaded")
                 .field(p)
@@ -194,6 +209,7 @@ impl Message {
                 | Message::ListScrolled(..)
                 | Message::FormTested(_)
                 | Message::ProtoDirPicked(_)
+                | Message::SchemasLoaded(..)
                 | Message::BoundsLoaded(..)
                 | Message::ReadEvents(..)
                 | Message::TableScrolled(..)
@@ -204,19 +220,19 @@ impl Message {
 }
 
 impl App {
-    /// Reads settings and schemas from disk; makes no network calls.
+    /// Reads the settings from disk; makes no network calls. The schemas are
+    /// loaded by the task `load_schemas` returns, which `boot` starts.
     pub fn new(settings_path: PathBuf, secrets: Arc<dyn SecretStore>) -> App {
         let (settings, settings_error) = match Settings::load(&settings_path) {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(e.to_string())),
         };
-        let (schemas, failures) = SchemaSet::load_lenient(&settings.proto_dirs);
-        let schema_error = schema_failures_text(&failures);
         let clusters = settings
             .profiles
             .iter()
             .map(|p| (p.name.clone(), ClusterState::new()))
             .collect();
+        let schemas = SchemaSet::empty();
         let decoder_options = decoder_options(&schemas);
         App {
             settings,
@@ -224,7 +240,9 @@ impl App {
             settings_error,
             secrets,
             schemas,
-            schema_error,
+            schema_error: None,
+            schemas_loading: false,
+            schema_request: 0,
             clusters,
             selection: Selection::None,
             form: None,
@@ -388,22 +406,22 @@ impl App {
                 Message::ProtoDirPicked,
             ),
             Message::ProtoDirPicked(Some(dir)) => {
-                if !self.settings.proto_dirs.contains(&dir) {
-                    let mut dirs = self.settings.proto_dirs.clone();
-                    dirs.push(dir);
-                    self.set_proto_dirs(dirs);
+                if self.settings.proto_dirs.contains(&dir) {
+                    return Task::none();
                 }
-                Task::none()
+                let mut dirs = self.settings.proto_dirs.clone();
+                dirs.push(dir);
+                self.set_proto_dirs(dirs)
             }
             Message::ProtoDirPicked(None) => Task::none(),
             Message::RemoveProtoDir(dir) => {
                 let mut dirs = self.settings.proto_dirs.clone();
                 dirs.retain(|d| *d != dir);
-                self.set_proto_dirs(dirs);
-                Task::none()
+                self.set_proto_dirs(dirs)
             }
-            Message::ReloadSchemas => {
-                self.reload_schemas();
+            Message::ReloadSchemas => self.load_schemas(),
+            Message::SchemasLoaded(id, result) => {
+                self.schemas_loaded(id, result);
                 Task::none()
             }
             Message::BoundsLoaded(profile, topic, result) => {
@@ -610,23 +628,55 @@ impl App {
     }
 
     /// Saves the folder list and reloads the schemas from it.
-    fn set_proto_dirs(&mut self, proto_dirs: Vec<PathBuf>) {
+    fn set_proto_dirs(&mut self, proto_dirs: Vec<PathBuf>) -> Task<Message> {
         let settings = Settings {
             proto_dirs,
             ..self.settings.clone()
         };
         match self.save_settings(settings) {
-            Ok(()) => self.reload_schemas(),
-            Err(e) => self.notice = Some(e),
+            Ok(()) => self.load_schemas(),
+            Err(e) => {
+                self.notice = Some(e);
+                Task::none()
+            }
         }
     }
 
+    /// Starts loading the schemas of the saved folders on a blocking thread:
+    /// walking and compiling a proto tree can take seconds. A result of an
+    /// earlier load is dropped when it arrives.
+    pub fn load_schemas(&mut self) -> Task<Message> {
+        self.schema_request += 1;
+        self.schemas_loading = true;
+        let id = self.schema_request;
+        let dirs = self.settings.proto_dirs.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || SchemaSet::load_lenient(&dirs))
+                    .await
+                    .map_err(|e| Error::Other {
+                        detail: e.to_string(),
+                    })
+            },
+            move |r| Message::SchemasLoaded(id, r),
+        )
+    }
+
     /// The types that compile are used; the files that failed are shown.
-    fn reload_schemas(&mut self) {
-        let (schemas, failures) = SchemaSet::load_lenient(&self.settings.proto_dirs);
-        self.decoder_options = decoder_options(&schemas);
-        self.schemas = schemas;
-        self.schema_error = schema_failures_text(&failures);
+    /// If the load itself broke down, the previous schemas stay.
+    fn schemas_loaded(&mut self, id: u64, result: Result<(SchemaSet, Vec<Error>), Error>) {
+        if id != self.schema_request {
+            return;
+        }
+        self.schemas_loading = false;
+        match result {
+            Ok((schemas, failures)) => {
+                self.decoder_options = decoder_options(&schemas);
+                self.schemas = schemas;
+                self.schema_error = schema_failures_text(&failures);
+            }
+            Err(e) => self.schema_error = Some(e.to_string()),
+        }
     }
 }
 
@@ -739,10 +789,15 @@ pub mod test_support {
     /// An app with one plaintext profile that counts as connected; its
     /// `Cluster` was built without contacting a broker.
     pub fn connected_app(name: &str) -> TestApp {
-        let profile = plain(name);
+        connected_app_with(plain(name))
+    }
+
+    /// An app with `profile` only, shown as connected over an offline cluster.
+    pub fn connected_app_with(profile: Profile) -> TestApp {
+        let name = profile.name.clone();
         let cluster = Cluster::offline(&profile).unwrap();
         let mut a = app_with(vec![profile]);
-        if let Some(c) = a.clusters.get_mut(name) {
+        if let Some(c) = a.clusters.get_mut(&name) {
             c.connection = Connection::Connected(cluster);
         }
         a
@@ -1073,17 +1128,69 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "profiles = [[[");
     }
 
+    /// Delivers the result of the running schema load, as its task would:
+    /// the load runs off the UI thread, so `update` only starts it.
+    fn finish_schema_load(a: &mut App) {
+        assert!(a.schemas_loading, "no schema load running");
+        let loaded = kafka_explorer_core::SchemaSet::load_lenient(&a.settings.proto_dirs);
+        let _ = a.update(Message::SchemasLoaded(a.schema_request, Ok(loaded)));
+    }
+
+    #[test]
+    fn schemas_load_off_the_ui_thread_and_stale_results_are_dropped() {
+        let mut a = app_with(vec![]);
+        let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
+        // `update` only starts the load.
+        assert!(a.schemas_loading);
+        assert!(a.schemas.message_types().is_empty());
+        let first = a.schema_request;
+        let early = kafka_explorer_core::SchemaSet::load_lenient(&a.settings.proto_dirs);
+        let _ = a.update(Message::ReloadSchemas);
+        // The first request's answer is superseded by the reload.
+        let _ = a.update(Message::SchemasLoaded(first, Ok(early)));
+        assert!(a.schemas_loading);
+        assert!(a.schemas.message_types().is_empty());
+        finish_schema_load(&mut a);
+        assert!(!a.schemas_loading);
+        assert_eq!(a.schemas.message_types().len(), 2);
+    }
+
+    #[test]
+    fn protobuf_read_while_schemas_load_says_so() {
+        let mut p = plain("local");
+        p.topic_decoders.insert(
+            "orders".into(),
+            DecoderChoice::Protobuf {
+                message_type: "shop.v1.Order".into(),
+            },
+        );
+        let mut a = super::test_support::connected_app_with(p);
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
+        let _ = a.update(Message::ReadStart);
+        assert_eq!(
+            a.reading.as_ref().unwrap().status,
+            ReadStatus::Failed(crate::strings::SCHEMAS_LOADING_WAIT.to_string())
+        );
+        finish_schema_load(&mut a);
+        let _ = a.update(Message::ReadStart);
+        assert_eq!(a.reading.as_ref().unwrap().status, ReadStatus::Running);
+    }
+
     #[test]
     fn schema_error_is_shown_and_previous_schemas_kept() {
         let mut a = app_with(vec![]);
         let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
+        finish_schema_load(&mut a);
         assert_eq!(a.schemas.message_types().len(), 2);
         assert!(a.schema_error.is_none());
         let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("bad"))));
+        finish_schema_load(&mut a);
         assert!(a.schema_error.as_deref().unwrap().contains("broken.proto"));
         assert_eq!(a.schemas.message_types().len(), 2);
         assert_eq!(a.settings.proto_dirs.len(), 2);
         let _ = a.update(Message::RemoveProtoDir(core_fixtures().join("bad")));
+        finish_schema_load(&mut a);
         assert!(a.schema_error.is_none());
         assert_eq!(a.settings.proto_dirs.len(), 1);
         let on_disk = kafka_explorer_core::Settings::load(&a.settings_path).unwrap();
@@ -1103,6 +1210,7 @@ mod tests {
         let mut a = app_with(vec![]);
         let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
         let _ = a.update(Message::ProtoDirPicked(Some(broken.path().to_path_buf())));
+        finish_schema_load(&mut a);
         // The good folder's types are usable next to the broken folder.
         assert_eq!(a.schemas.message_types().len(), 2);
         let error = a.schema_error.as_deref().unwrap();

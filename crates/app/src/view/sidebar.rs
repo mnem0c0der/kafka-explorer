@@ -314,11 +314,15 @@ fn footer(app: &App) -> Element<'_, Message> {
             small(strings::RELOAD_SCHEMAS, Message::ReloadSchemas),
         ]
         .spacing(4),
-        text(format!(
-            "{} {}",
-            strings::TYPES_FOUND,
-            app.schemas.message_types().len()
-        ))
+        text(if app.schemas_loading {
+            strings::SCHEMAS_LOADING.to_string()
+        } else {
+            format!(
+                "{} {}",
+                strings::TYPES_FOUND,
+                app.schemas.message_types().len()
+            )
+        })
         .size(ROW_TEXT_SIZE)
         .style(text::secondary),
     ]

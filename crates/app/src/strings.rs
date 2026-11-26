@@ -72,6 +72,9 @@ pub const REMOVE: &str = "×";
 pub const TYPES_FOUND: &str = "найдено типов:";
 /// After the first schema failure: "и ещё N" more files failed.
 pub const AND_MORE: &str = "и ещё";
+pub const SCHEMAS_LOADING: &str = "Схемы: загрузка…";
+pub const SCHEMAS_LOADING_WAIT: &str =
+    "Схемы ещё загружаются: начните чтение, когда загрузка закончится.";
 
 pub const START_BEGINNING: &str = "С начала";
 pub const START_LAST_N: &str = "Последние N";

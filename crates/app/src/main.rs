@@ -29,11 +29,13 @@ fn boot() -> (App, Task<Message>) {
         // Without a settings path nothing may be saved; `settings_error` blocks it.
         app.settings_error = path_error;
     }
+    // Before the first frame only the settings are read; schemas load in the background.
+    let schemas = app.load_schemas();
     #[cfg(debug_assertions)]
-    let task = dev::script_task();
+    let script = dev::script_task();
     #[cfg(not(debug_assertions))]
-    let task = Task::none();
-    (app, task)
+    let script = Task::none();
+    (app, Task::batch([schemas, script]))
 }
 
 fn main() -> iced::Result {
