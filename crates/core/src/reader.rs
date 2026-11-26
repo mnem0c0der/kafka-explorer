@@ -11,7 +11,7 @@ use rdkafka::{Offset, TopicPartitionList};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::cluster::{Cluster, READER_GROUP, partition_ids};
+use crate::cluster::{Cluster, READER_GROUP, partition_ids, remaining};
 use crate::decode::{Decoded, Decoder, matches_filter};
 use crate::error::{Error, OP_TIMEOUT, Result};
 
@@ -220,13 +220,19 @@ impl Reader {
                 });
             }
         };
+        // Один общий срок на границы всех партиций и поиск по времени.
+        let deadline = Instant::now() + OP_TIMEOUT;
         let mut bounds = Vec::with_capacity(ids.len());
         for &id in &ids {
-            let (low, high) = consumer.fetch_watermarks(topic, id, OP_TIMEOUT)?;
+            let left = remaining(deadline, "границы партиций")?;
+            let (low, high) = consumer.fetch_watermarks(topic, id, left)?;
             bounds.push((id, low, high));
         }
         let by_time = match req.start {
-            StartAt::Timestamp(ms) if ms > 0 => Some(offsets_for_time(&consumer, topic, &ids, ms)?),
+            StartAt::Timestamp(ms) if ms > 0 => {
+                let left = remaining(deadline, "поиск смещений по времени")?;
+                Some(offsets_for_time(&consumer, topic, &ids, ms, left)?)
+            }
             _ => None,
         };
         let mut parts = Vec::with_capacity(ids.len());
@@ -413,12 +419,13 @@ fn offsets_for_time(
     topic: &str,
     ids: &[i32],
     ms: i64,
+    timeout: Duration,
 ) -> Result<Vec<(i32, i64)>> {
     let mut query = TopicPartitionList::new();
     for &id in ids {
         query.add_partition_offset(topic, id, Offset::Offset(ms))?;
     }
-    let found = consumer.offsets_for_times(query, OP_TIMEOUT)?;
+    let found = consumer.offsets_for_times(query, timeout)?;
     Ok(found
         .elements_for_topic(topic)
         .iter()
