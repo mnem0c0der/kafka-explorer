@@ -30,7 +30,6 @@ pub enum Step {
     Tab(DetailTab),
 }
 
-
 /// Parses a script; each step is either understood or returned as written.
 /// Blank steps are skipped.
 pub fn parse(script: &str) -> Vec<Result<Step, String>> {
@@ -238,7 +237,9 @@ mod tests {
     #[test]
     fn malformed_reading_steps_are_returned_as_written() {
         assert_eq!(
-            parse("read:x;start:later;partition:two;follow:yes;decoder;decoder:;select-record:1;select-record:a/2;tab:body"),
+            parse(
+                "read:x;start:later;partition:two;follow:yes;decoder;decoder:;select-record:1;select-record:a/2;tab:body"
+            ),
             vec![
                 Err("read:x".into()),
                 Err("start:later".into()),

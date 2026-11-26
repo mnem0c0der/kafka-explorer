@@ -154,7 +154,12 @@ fn controls(r: &Reading) -> Element<'_, Message> {
     .text_size(TEXT_SIZE);
     let start_field = match r.start {
         StartChoice::Beginning => None,
-        StartChoice::LastN => Some(field(strings::LAST_N_HINT, &r.last_n, 80.0, ReadField::LastN)),
+        StartChoice::LastN => Some(field(
+            strings::LAST_N_HINT,
+            &r.last_n,
+            80.0,
+            ReadField::LastN,
+        )),
         StartChoice::Offset => Some(field(
             strings::OFFSET_HINT,
             &r.offset,
@@ -354,10 +359,7 @@ fn rows(r: &Reading, height: f32) -> Element<'_, Message> {
 }
 
 fn record_row(r: &Record, selected: bool) -> Element<'_, Message> {
-    let key: String = format::key_text(r.key.as_deref())
-        .chars()
-        .take(KEY_CHARS)
-        .collect();
+    let key = format::key_preview(r.key.as_deref(), KEY_CHARS);
     let content = row![
         cell(r.partition.to_string(), COL_PARTITION_W),
         cell(r.offset.to_string(), COL_OFFSET_W),

@@ -137,22 +137,56 @@ pub fn preview(value: &Decoded, max_chars: usize) -> String {
     }
 }
 
-/// Key as text: `null`, the UTF-8 string, or `0x` + hex for non-UTF-8 bytes.
-pub fn key_text(key: Option<&[u8]>) -> String {
-    match key {
-        None => "null".to_string(),
-        Some(bytes) => match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_string(),
-            Err(_) => {
-                let mut s = String::with_capacity(2 + bytes.len() * 2);
-                s.push_str("0x");
-                for &b in bytes {
-                    push_hex(&mut s, b);
-                }
-                s
+/// Key as text — `null`, the UTF-8 string, or `0x` + hex for non-UTF-8 bytes —
+/// of at most `max_chars` characters, and whether it was cut.
+/// Only a prefix of the bytes is looked at, so the cost does not grow with
+/// the key: a key whose prefix is valid UTF-8 is shown as text (even if a
+/// later byte is not), any other key as `0x` + hex of its first bytes.
+pub fn key_text_capped(key: Option<&[u8]>, max_chars: usize) -> (String, bool) {
+    let Some(bytes) = key else {
+        return ("null".to_string(), false);
+    };
+    // max_chars + 1 characters fit in this many bytes when the key is text.
+    let take = max_chars
+        .saturating_add(1)
+        .saturating_mul(4)
+        .min(bytes.len());
+    let prefix = &bytes[..take];
+    let text = match std::str::from_utf8(prefix) {
+        Ok(s) => Some(s),
+        // Only the last character was split by the prefix cut.
+        Err(e) if e.error_len().is_none() && take < bytes.len() => {
+            std::str::from_utf8(&prefix[..e.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    };
+    match text {
+        Some(s) => {
+            let mut chars = s.char_indices();
+            match chars.nth(max_chars) {
+                Some((end, _)) => (s[..end].to_string(), true),
+                None => (s.to_string(), take < bytes.len()),
             }
-        },
+        }
+        None => {
+            let shown = (max_chars.saturating_sub(2) / 2).min(bytes.len());
+            let mut out = String::with_capacity(2 + shown * 2);
+            out.push_str("0x");
+            for &b in &bytes[..shown] {
+                push_hex(&mut out, b);
+            }
+            (out, shown < bytes.len())
+        }
     }
+}
+
+/// One-line key for the message table: at most `max_chars` characters plus '…'.
+pub fn key_preview(key: Option<&[u8]>, max_chars: usize) -> String {
+    let (mut text, cut) = key_text_capped(key, max_chars);
+    if cut {
+        text.push('…');
+    }
+    text
 }
 
 /// Full value text for the detail view.
@@ -205,7 +239,7 @@ pub fn detail_text_capped(value: &Decoded, max_bytes: usize) -> (String, bool) {
 }
 
 /// Truncates `text` to at most `max_bytes` bytes without splitting a character.
-fn cut_at(mut text: String, max_bytes: usize, more: bool) -> (String, bool) {
+pub fn cut_at(mut text: String, max_bytes: usize, more: bool) -> (String, bool) {
     if text.len() <= max_bytes {
         return (text, more);
     }
@@ -305,9 +339,10 @@ mod tests {
     }
     #[test]
     fn key_text_variants() {
-        assert_eq!(key_text(None), "null");
-        assert_eq!(key_text(Some(b"user-1")), "user-1");
-        assert_eq!(key_text(Some(&[0xff, 0x01])), "0xff01");
+        let full = |k| key_text_capped(k, 100);
+        assert_eq!(full(None), ("null".to_string(), false));
+        assert_eq!(full(Some(b"user-1")), ("user-1".to_string(), false));
+        assert_eq!(full(Some(&[0xff, 0x01])), ("0xff01".to_string(), false));
     }
     #[test]
     fn detail_pretty_json() {
@@ -336,7 +371,10 @@ mod tests {
         );
         let big: Vec<i64> = (0..2_000_000).collect();
         let (t, cut) = detail_text_capped(&Decoded::Json(serde_json::json!({ "k": big })), 1000);
-        assert!(cut && t.len() <= 1000 && t.starts_with("{\n  \"k\": ["), "{t}");
+        assert!(
+            cut && t.len() <= 1000 && t.starts_with("{\n  \"k\": ["),
+            "{t}"
+        );
         let (t, cut) = detail_text_capped(&Decoded::Binary(vec![0xab; 5_000_000]), 1000);
         assert!(cut && t.len() <= 1000 && t.starts_with("00000000  ab ab"));
         let (t, cut) = detail_text_capped(&Decoded::Binary(vec![1, 2]), 1000);
@@ -352,6 +390,30 @@ mod tests {
         );
         assert!(cut && t.starts_with("bad\n\n00000000") && t.len() <= 500);
     }
+    #[test]
+    fn key_preview_is_bounded() {
+        assert_eq!(key_preview(None, 10), "null");
+        assert_eq!(key_preview(Some(b"user-1"), 10), "user-1");
+        assert_eq!(key_preview(Some("ключ-1234".as_bytes()), 4), "ключ…");
+        assert_eq!(key_preview(Some(&[0xff, 0x01]), 10), "0xff01");
+        assert_eq!(key_preview(Some(&[0xff; 10]), 8), "0xffffff…");
+        assert_eq!(
+            key_text_capped(Some(&[0xff; 3]), 8),
+            ("0xffffff".to_string(), false)
+        );
+        let big = vec![0xab_u8; 5_000_000];
+        let t = std::time::Instant::now();
+        let p = key_preview(Some(&big), 64);
+        assert!(t.elapsed().as_millis() < 50, "took {:?}", t.elapsed());
+        assert_eq!(p.chars().count(), 65);
+        assert!(p.starts_with("0xabab") && p.ends_with('…'));
+        let text = "a".repeat(5_000_000);
+        let t = std::time::Instant::now();
+        let (p, cut) = key_text_capped(Some(text.as_bytes()), 64 * 1024);
+        assert!(t.elapsed().as_millis() < 50, "took {:?}", t.elapsed());
+        assert!(cut && p.len() == 64 * 1024);
+    }
+
     #[test]
     fn json_keeps_source_key_order() {
         let v: serde_json::Value = serde_json::from_str(r#"{"z":1,"a":2}"#).unwrap();

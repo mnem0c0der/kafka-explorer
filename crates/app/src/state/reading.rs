@@ -8,8 +8,8 @@ use iced::Task;
 use iced::futures::{Stream, StreamExt};
 use iced::widget::{combo_box, pane_grid, text_editor};
 use kafka_explorer_core::{
-    DecoderChoice, PartitionBounds, Partitions, ReadEvent, ReadRequest, Record, SchemaSet,
-    StartAt, Window,
+    DecoderChoice, PartitionBounds, Partitions, ReadEvent, ReadRequest, Record, SchemaSet, StartAt,
+    Window,
 };
 
 use super::{Connection, Load, Selection};
@@ -272,8 +272,11 @@ impl Reading {
             None => (String::new(), false),
             Some(r) => match self.tab {
                 DetailTab::Value => format::detail_text_capped(&r.value, DETAIL_MAX_BYTES),
-                DetailTab::Key => (format::key_text(r.key.as_deref()), false),
-                DetailTab::Headers => (headers_text(&r.headers), false),
+                DetailTab::Key => {
+                    let (text, cut) = format::key_text_capped(r.key.as_deref(), DETAIL_MAX_BYTES);
+                    format::cut_at(text, DETAIL_MAX_BYTES, cut)
+                }
+                DetailTab::Headers => headers_text(&r.headers, DETAIL_MAX_BYTES),
             },
         };
         self.detail = text_editor::Content::with_text(&text);
@@ -281,30 +284,54 @@ impl Reading {
     }
 }
 
+/// Longest header name shown, in characters; longer names are cut.
+const HEADER_NAME_CHARS: usize = 256;
+
 /// Width of the name column of the headers table, in characters.
 fn header_name_width(headers: &[(String, Vec<u8>)]) -> usize {
     headers
         .iter()
-        .map(|(k, _)| k.chars().count())
+        .map(|(k, _)| k.chars().count().min(HEADER_NAME_CHARS))
         .chain(std::iter::once(strings::HEADER_NAME.chars().count()))
         .max()
         .unwrap_or(0)
 }
 
-/// Headers as two aligned columns, name then value (as `key_text`).
-fn headers_text(headers: &[(String, Vec<u8>)]) -> String {
+/// Headers as two aligned columns, name then value (as `key_text_capped`), at most
+/// `max_bytes` long, and whether something was cut. Each value is formatted
+/// only up to the room left, so a huge header costs no more than a small one.
+fn headers_text(headers: &[(String, Vec<u8>)], max_bytes: usize) -> (String, bool) {
     let width = header_name_width(headers);
-    headers
-        .iter()
-        .map(|(k, v)| format!("{k:<width$}  {}", format::key_text(Some(v))))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::new();
+    let mut cut = false;
+    for (name, value) in headers {
+        if out.len() >= max_bytes {
+            cut = true;
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let shown: String = name.chars().take(HEADER_NAME_CHARS).collect();
+        cut |= shown.len() < name.len();
+        out.push_str(&format!("{shown:<width$}  "));
+        let room = max_bytes.saturating_sub(out.len());
+        let (text, value_cut) = format::key_text_capped(Some(value), room);
+        cut |= value_cut;
+        out.push_str(&text);
+    }
+    let (out, over) = format::cut_at(out, max_bytes, false);
+    (out, cut || over)
 }
 
 /// The column titles above `headers_text`, aligned with it.
 pub fn headers_title(headers: &[(String, Vec<u8>)]) -> String {
     let width = header_name_width(headers);
-    format!("{:<width$}  {}", strings::HEADER_NAME, strings::HEADER_VALUE)
+    format!(
+        "{:<width$}  {}",
+        strings::HEADER_NAME,
+        strings::HEADER_VALUE
+    )
 }
 
 /// Groups `events` into batches: a batch starts with the next event and takes
@@ -389,10 +416,22 @@ impl App {
     }
 
     /// Aborts the running read, if any; dropping its stream stops the reader thread.
+    /// Its batches already yielded may still arrive: the panel moves to a fresh
+    /// run id, so `apply` ignores them.
     fn abort_read(&mut self) {
         if let Some(handle) = self.read_handle.take() {
             handle.abort();
         }
+        let id = self.next_run_id();
+        if let Some(r) = &mut self.reading {
+            r.run_id = id;
+        }
+    }
+
+    /// A run id never used before in this app, across topics and panels.
+    fn next_run_id(&mut self) -> u64 {
+        self.run_counter += 1;
+        self.run_counter
     }
 
     /// Closes the reading panel (another selection, disconnect, profile change).
@@ -426,6 +465,8 @@ impl App {
             .and_then(|p| p.topic_decoders.get(&topic).cloned())
             .unwrap_or_default();
         let mut reading = Reading::new(&profile, &topic, decoder);
+        // Events still in flight from the previous topic's reads never match.
+        reading.run_id = self.next_run_id();
         let task = match self.cluster_of(&profile) {
             Some(cluster) => {
                 reading.bounds = Load::Loading;
@@ -515,13 +556,15 @@ impl App {
         } else {
             reading.reset_results();
         }
-        reading.run_id += 1;
+        // Fields, not `next_run_id`: `reading` still borrows `self.reading`.
+        self.run_counter += 1;
+        reading.run_id = self.run_counter;
         reading.status = ReadStatus::Running;
         let run_id = reading.run_id;
         // The reader starts when the task is first polled, never inside `update`;
         // dropping the task drops the stream, which stops the reader thread.
-        let events = iced::futures::stream::once(async move { cluster.read(request, decoder) })
-            .flatten();
+        let events =
+            iced::futures::stream::once(async move { cluster.read(request, decoder) }).flatten();
         let batches = batched(Box::pin(events), BATCH_WINDOW, BATCH_MAX);
         let (task, handle) =
             Task::run(batches, move |events| Message::ReadEvents(run_id, events)).abortable();
@@ -626,7 +669,13 @@ mod tests {
         let q = r().request().unwrap();
         assert_eq!(
             (q.start, q.partitions, q.page_size, q.filter, q.follow),
-            (StartAt::LastN(100), Partitions::All, usize::MAX, None, false)
+            (
+                StartAt::LastN(100),
+                Partitions::All,
+                usize::MAX,
+                None,
+                false
+            )
         );
         let mut x = r();
         x.start = StartChoice::Beginning;
@@ -732,17 +781,43 @@ mod tests {
             .await;
         assert_eq!(sizes, vec![2, 2, 1]);
         // An event arriving after the window starts the next batch.
-        let late = stream::iter([progress(1)]).chain(
-            stream::once(async {
-                tokio::time::sleep(BATCH_WINDOW * 2).await;
-                progress(2)
-            }),
-        );
+        let late = stream::iter([progress(1)]).chain(stream::once(async {
+            tokio::time::sleep(BATCH_WINDOW * 2).await;
+            progress(2)
+        }));
         let sizes: Vec<usize> = batched(Box::pin(late), BATCH_WINDOW, 100)
             .map(|b| b.len())
             .collect()
             .await;
         assert_eq!(sizes, vec![1, 1]);
+    }
+
+    #[test]
+    fn key_and_headers_detail_are_capped() {
+        let mut x = r();
+        let mut big = rec(0, 0);
+        big.key = Some(vec![0xff; 3_000_000]);
+        big.headers = vec![
+            ("small".into(), b"v".to_vec()),
+            ("blob".into(), vec![0xfe; 3_000_000]),
+        ];
+        x.window.push(big);
+        x.selected = Some((0, 0));
+        for tab in [DetailTab::Key, DetailTab::Headers] {
+            x.tab = tab;
+            x.refresh_detail();
+            let text = x.detail.text();
+            assert!(x.detail_cut, "{tab:?}");
+            assert!(
+                text.len() <= DETAIL_MAX_BYTES + 2,
+                "{tab:?}: {}",
+                text.len()
+            );
+        }
+        assert!(x.detail.text().starts_with("small"));
+        x.tab = DetailTab::Value;
+        x.refresh_detail();
+        assert!(!x.detail_cut);
     }
 
     #[test]
@@ -802,10 +877,7 @@ mod tests {
         x.follow = true;
         x.apply(1, ReadEvent::CaughtUp);
         assert_eq!(x.status, ReadStatus::Following);
-        x.apply(
-            1,
-            ReadEvent::Error(Error::Timeout { detail: "t".into() }),
-        );
+        x.apply(1, ReadEvent::Error(Error::Timeout { detail: "t".into() }));
         assert!(matches!(&x.status, ReadStatus::Failed(m) if m.contains('t')));
         assert_eq!(x.window.len(), 0);
     }

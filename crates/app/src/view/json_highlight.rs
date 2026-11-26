@@ -138,7 +138,10 @@ mod tests {
 
     #[test]
     fn cut_lines_do_not_panic() {
-        assert_eq!(kinds(r#"  "unterminated"#), vec![(r#""unterminated"#, Token::Str)]);
+        assert_eq!(
+            kinds(r#"  "unterminated"#),
+            vec![(r#""unterminated"#, Token::Str)]
+        );
         assert_eq!(kinds(r#"""#), vec![(r#"""#, Token::Str)]);
         assert_eq!(kinds(r#""\"#), vec![(r#""\"#, Token::Str)]);
         assert_eq!(kinds(r#""ключ": "значение""#).len(), 2);

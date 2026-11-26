@@ -48,7 +48,7 @@ pub fn view(r: &Reading) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let mut body = column![top].spacing(6);
-    if r.tab == DetailTab::Value && r.detail_cut {
+    if r.detail_cut {
         body = body.push(
             text(strings::DETAIL_TRUNCATED)
                 .size(TEXT_SIZE)

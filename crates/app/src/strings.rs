@@ -132,6 +132,6 @@ pub const HEADER_NAME: &str = "Имя";
 pub const HEADER_VALUE: &str = "Значение";
 pub const NO_HEADERS: &str = "Заголовков нет";
 pub const NO_RECORD_SELECTED: &str = "Выберите сообщение в таблице";
-/// Shown above a value cut at `state::reading::DETAIL_MAX_BYTES`.
+/// Shown above a detail text (value, key or headers) cut at `state::reading::DETAIL_MAX_BYTES`.
 pub const DETAIL_TRUNCATED: &str =
-    "Показаны первые 64 КиБ: значение длиннее и обрезано только здесь, в окне просмотра.";
+    "Показаны первые 64 КиБ: текст длиннее и обрезан только здесь, в окне просмотра.";

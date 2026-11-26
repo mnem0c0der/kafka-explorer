@@ -46,6 +46,8 @@ pub struct App {
     pub read_handle: Option<Handle>,
     /// The running load of `reading`'s partition bounds.
     pub(crate) bounds_task: Option<Handle>,
+    /// The last run id handed out; every read and every abort takes a new one.
+    pub(crate) run_counter: u64,
     /// The decoder list: "Auto", "Protobuf without schema", the schemas' types.
     pub(crate) decoder_options: combo_box::State<DecoderOption>,
     /// The message table above, the detail view below; the split is draggable.
@@ -221,6 +223,7 @@ impl App {
             reading: None,
             read_handle: None,
             bounds_task: None,
+            run_counter: 0,
             decoder_options,
             panes: crate::state::reading::panes(),
         }
@@ -738,11 +741,15 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    use kafka_explorer_core::{DecoderChoice, Error, MemoryStore, Security, TopicSummary};
+    use kafka_explorer_core::{
+        DecoderChoice, Error, MemoryStore, ReadEvent, Security, TopicSummary,
+    };
 
     use super::test_support::{app_with, connected_app, plain, rec, sasl};
     use super::{App, Message};
-    use crate::state::{Connection, FormField, Load, ReadStatus, Selection};
+    use crate::state::{
+        Connection, FormField, Load, ReadField, ReadStatus, Selection, StartChoice,
+    };
 
     fn core_fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures")
@@ -1082,6 +1089,62 @@ mod tests {
         let _ = a.update(Message::ReadStop);
         assert_eq!(a.reading.as_ref().unwrap().status, ReadStatus::Idle);
         assert!(a.read_handle.is_none());
+    }
+
+    fn stale_batch(a: &mut App, run_id: u64) {
+        let _ = a.update(Message::ReadEvents(
+            run_id,
+            vec![
+                ReadEvent::Record(rec(0, 1)),
+                ReadEvent::PageEnd {
+                    next: vec![(0, 2)],
+                    scanned: 1,
+                    matched: 1,
+                },
+            ],
+        ));
+    }
+
+    #[test]
+    fn batch_of_a_stopped_read_is_ignored() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::ReadField(ReadField::Start(StartChoice::Beginning)));
+        let _ = a.update(Message::ReadStart);
+        let old = a.reading.as_ref().unwrap().run_id;
+        let _ = a.update(Message::ReadStop);
+        stale_batch(&mut a, old);
+        let x = a.reading.as_ref().unwrap();
+        assert_eq!((x.window.len(), x.status.clone()), (0, ReadStatus::Idle));
+        assert!(!x.can_more());
+    }
+
+    #[test]
+    fn batch_decoded_with_the_previous_decoder_is_ignored() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::ReadField(ReadField::Start(StartChoice::Beginning)));
+        let _ = a.update(Message::ReadStart);
+        let old = a.reading.as_ref().unwrap().run_id;
+        let _ = a.update(Message::DecoderChosen(DecoderChoice::ProtobufRaw));
+        stale_batch(&mut a, old);
+        let x = a.reading.as_ref().unwrap();
+        assert_eq!((x.window.len(), x.status.clone()), (0, ReadStatus::Idle));
+        assert!(!x.can_more());
+    }
+
+    #[test]
+    fn batch_of_another_topic_is_ignored() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "a".into()));
+        let _ = a.update(Message::ReadStart);
+        let a_id = a.reading.as_ref().unwrap().run_id;
+        let _ = a.update(Message::SelectTopic("local".into(), "b".into()));
+        let _ = a.update(Message::ReadStart);
+        stale_batch(&mut a, a_id);
+        let x = a.reading.as_ref().unwrap();
+        assert_eq!(x.topic, "b");
+        assert_eq!((x.window.len(), x.status.clone()), (0, ReadStatus::Running));
     }
 
     #[test]
