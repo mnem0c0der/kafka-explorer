@@ -4,7 +4,11 @@
 //! Creates, when missing, and fills:
 //! - `demo-json`: 3 partitions, 1 000 JSON orders with keys and headers;
 //! - `demo-orders`: 1 partition, 100 `shop.v1.Order` (schemas in `tests/fixtures/proto`);
-//! - `demo-big`: 3 partitions, 1 000 000 messages of about 200 bytes.
+//! - `demo-big`: 3 partitions, 1 000 000 messages of about 200 bytes;
+//! - `demo-huge`: 1 partition, two large JSON values: 15 000 small objects
+//!   with Cyrillic strings (about 620 KiB, for the tree and paging) and one
+//!   object with a 200 000-character string (one long line, about 195 KiB);
+//! - `demo-wide`: 40 empty partitions (the partitions table scrolls).
 //!
 //! Then commits offsets of the group `demo-group` on `demo-json`. A topic that
 //! already exists is not filled again; `demo-json` gets one more message
@@ -30,6 +34,13 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const JSON_COUNT: i64 = 1_000;
 const ORDER_COUNT: i64 = 100;
 const BIG_COUNT: i64 = 1_000_000;
+const HUGE_TOPIC: &str = "demo-huge";
+/// Objects in the first value of `demo-huge`.
+const HUGE_ROWS: i64 = 15_000;
+/// Characters of the string in the second value of `demo-huge`.
+const HUGE_BLOB_CHARS: usize = 200_000;
+const WIDE_TOPIC: &str = "demo-wide";
+const WIDE_PARTITIONS: i32 = 40;
 const GROUP: &str = "demo-group";
 /// Committed offset of `demo-group` in every partition of `demo-json`.
 const GROUP_OFFSET: i64 = 200;
@@ -197,6 +208,30 @@ fn fill_big(p: &BaseProducer) {
     }
 }
 
+/// The values of `demo-huge`, in order.
+fn huge_values() -> [String; 2] {
+    let rows: Vec<String> = (0..HUGE_ROWS)
+        .map(|n| format!(r#"{{"n": {n}, "text": "строка {n}"}}"#))
+        .collect();
+    let many = format!(r#"{{"id": 1, "rows": [{}]}}"#, rows.join(", "));
+    let blob = format!(
+        r#"{{"id": 1, "blob": "{}", "end": "END"}}"#,
+        "x".repeat(HUGE_BLOB_CHARS)
+    );
+    [many, blob]
+}
+
+fn fill_huge(p: &BaseProducer) {
+    for value in huge_values() {
+        send(
+            p,
+            BaseRecord::to(HUGE_TOPIC)
+                .partition(0)
+                .payload(value.as_bytes()),
+        );
+    }
+}
+
 fn commit_group(bootstrap: &str) {
     let mut c = config(bootstrap);
     c.set("group.id", GROUP);
@@ -236,6 +271,13 @@ async fn main() {
     if ensure_topic(&admin, "demo-big", 3).await {
         fill_big(&producer);
         println!("demo-big: {BIG_COUNT} messages");
+    }
+    if ensure_topic(&admin, HUGE_TOPIC, 1).await {
+        fill_huge(&producer);
+        println!("{HUGE_TOPIC}: 2 messages");
+    }
+    if ensure_topic(&admin, WIDE_TOPIC, WIDE_PARTITIONS).await {
+        println!("{WIDE_TOPIC}: {WIDE_PARTITIONS} empty partitions");
     }
     producer
         .flush(Duration::from_secs(120))
