@@ -495,7 +495,7 @@ impl App {
     }
 
     /// (Re)loads the panel's partition bounds; a running load is replaced.
-    fn load_bounds(&mut self) -> Task<Message> {
+    pub(crate) fn load_bounds(&mut self) -> Task<Message> {
         let Some(reading) = &self.reading else {
             return Task::none();
         };
@@ -521,6 +521,19 @@ impl App {
         .abortable();
         self.bounds_task = Some(handle);
         task
+    }
+
+    /// Stops loading the bounds; they show as not loaded, with «Обновить».
+    /// A late result is dropped: the bounds take one only while loading.
+    pub(crate) fn cancel_bounds(&mut self) {
+        if let Some(r) = &mut self.reading
+            && r.bounds == Load::Loading
+        {
+            if let Some(handle) = self.bounds_task.take() {
+                handle.abort();
+            }
+            r.bounds = Load::Idle;
+        }
     }
 
     pub(crate) fn bounds_loaded(
@@ -556,14 +569,15 @@ impl App {
         };
         let cluster = self.cluster_of(&reading.profile);
         // A schema type is looked up only once the schemas have loaded.
-        let decoder =
-            if self.schemas_loading && matches!(reading.decoder, DecoderChoice::Protobuf { .. }) {
-                Err(strings::SCHEMAS_LOADING_WAIT.to_string())
-            } else {
-                self.schemas
-                    .decoder_for(&reading.decoder)
-                    .map_err(|e| e.to_string())
-            };
+        let decoder = if self.schemas_loading()
+            && matches!(reading.decoder, DecoderChoice::Protobuf { .. })
+        {
+            Err(strings::SCHEMAS_LOADING_WAIT.to_string())
+        } else {
+            self.schemas
+                .decoder_for(&reading.decoder)
+                .map_err(|e| e.to_string())
+        };
         let Some(reading) = &mut self.reading else {
             return Task::none();
         };

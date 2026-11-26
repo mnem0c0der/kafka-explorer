@@ -3,6 +3,7 @@
 pub mod groups;
 pub mod profile_form;
 pub mod reading;
+pub mod secrets;
 pub mod sidebar;
 
 pub use groups::GroupView;

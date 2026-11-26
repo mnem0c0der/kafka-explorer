@@ -10,10 +10,11 @@ use iced::widget::{column, combo_box, container, pane_grid, row, rule, text, tex
 use iced::{Element, Length, Task};
 use kafka_explorer_core::{
     Cluster, DecoderChoice, Error, GroupSummary, PartitionBounds, PartitionLag, ReadEvent,
-    SchemaSet, SecretStore, Security, Settings, TopicSummary,
+    SchemaSet, SecretStore, Settings, TopicSummary,
 };
 
 use crate::state::reading::{DecoderOption, decoder_options};
+use crate::state::secrets::{PendingSecretOps, SecretOp, SecretOutcome};
 use crate::state::{
     ClusterState, Connection, DetailTab, FormField, GroupView, ListKind, Load, Masked, Pane,
     ProfileForm, ReadField, Reading, Selection,
@@ -30,8 +31,8 @@ pub struct App {
     pub schema_error: Option<String>,
     /// Number of message types in `schemas`, counted once per load.
     pub schema_types: usize,
-    /// A schema load is running (off the UI thread).
-    pub schemas_loading: bool,
+    /// The running schema load (off the UI thread); see `schemas_loading`.
+    schema_task: Option<Handle>,
     /// Id of the schema load whose result is awaited; any other id is stale.
     pub(crate) schema_request: u64,
     pub clusters: BTreeMap<String, ClusterState>,
@@ -42,8 +43,10 @@ pub struct App {
     pub delete_armed: Option<String>,
     /// The last failed action (e.g. a blocked save); cleared by the next user action.
     pub notice: Option<String>,
-    /// Abort handles of each profile's running network tasks (connect, list loads).
-    pending: HashMap<String, Vec<Handle>>,
+    /// Abort handles of each profile's running tasks (password read, connect, list loads).
+    pub(crate) pending: HashMap<String, Vec<Handle>>,
+    /// Password store operations whose results are awaited.
+    pub pending_secret_ops: PendingSecretOps,
     /// The form's running connection check.
     pub(crate) form_test: Option<Handle>,
     /// The reading panel of the selected topic.
@@ -71,11 +74,17 @@ pub enum Message {
     Connect(String),
     PasswordInput(String, String),
     PasswordSubmit(String),
-    Connected(String, Result<Cluster, Error>),
+    /// The result of the profile's connect attempt with this id.
+    Connected(String, u64, Result<Cluster, Error>),
     Disconnect(String),
     TopicsLoaded(String, Result<Vec<TopicSummary>, Error>),
     GroupsLoaded(String, Result<Vec<GroupSummary>, Error>),
     Refresh(String),
+    /// Stops loading the profile's topic and group lists.
+    CancelLists(String),
+    /// The password store operation with this id has finished. The operation
+    /// comes back `redacted`; `Debug` masks the outcome's password.
+    SecretDone(u64, SecretOp, SecretOutcome),
     TopicSearch(String, String),
     ShowInternal(String, bool),
     SelectTopic(String, String),
@@ -92,17 +101,21 @@ pub enum Message {
     FormExtraAction(text_editor::Action),
     FormTest,
     FormTested(Result<(), Error>),
+    FormTestCancel,
     FormSave,
     FormCancel,
     AddProtoDir,
     ProtoDirPicked(Option<PathBuf>),
     RemoveProtoDir(PathBuf),
     ReloadSchemas,
+    CancelSchemas,
     /// The result of the schema load with this id: the types that compiled
     /// and the files that failed.
     SchemasLoaded(u64, Result<(SchemaSet, Vec<Error>), Error>),
     /// Partition bounds of (profile, topic).
     BoundsLoaded(String, String, Result<Vec<PartitionBounds>, Error>),
+    RefreshBounds,
+    CancelBounds,
     ReadField(ReadField),
     ReadStart,
     ReadMore,
@@ -121,6 +134,7 @@ pub enum Message {
     /// The lag of the group view's request with this id.
     LagLoaded(u64, Result<Vec<PartitionLag>, Error>),
     RefreshLag,
+    CancelLag,
     /// The lag table's vertical offset.
     LagScrolled(f32),
     /// The split between the table and the detail view was dragged.
@@ -138,11 +152,24 @@ impl fmt::Debug for Message {
             Message::ToggleProfile(p) => f.debug_tuple("ToggleProfile").field(p).finish(),
             Message::Connect(p) => f.debug_tuple("Connect").field(p).finish(),
             Message::PasswordSubmit(p) => f.debug_tuple("PasswordSubmit").field(p).finish(),
-            Message::Connected(p, r) => f.debug_tuple("Connected").field(p).field(r).finish(),
+            Message::Connected(p, id, r) => f
+                .debug_tuple("Connected")
+                .field(p)
+                .field(id)
+                .field(r)
+                .finish(),
             Message::Disconnect(p) => f.debug_tuple("Disconnect").field(p).finish(),
             Message::TopicsLoaded(p, r) => f.debug_tuple("TopicsLoaded").field(p).field(r).finish(),
             Message::GroupsLoaded(p, r) => f.debug_tuple("GroupsLoaded").field(p).field(r).finish(),
             Message::Refresh(p) => f.debug_tuple("Refresh").field(p).finish(),
+            Message::CancelLists(p) => f.debug_tuple("CancelLists").field(p).finish(),
+            // Both have hand-written `Debug`s that print passwords as `***`.
+            Message::SecretDone(id, op, outcome) => f
+                .debug_tuple("SecretDone")
+                .field(id)
+                .field(op)
+                .field(outcome)
+                .finish(),
             Message::TopicSearch(p, v) => f.debug_tuple("TopicSearch").field(p).field(v).finish(),
             Message::ShowInternal(p, v) => f.debug_tuple("ShowInternal").field(p).field(v).finish(),
             Message::SelectTopic(p, v) => f.debug_tuple("SelectTopic").field(p).field(v).finish(),
@@ -162,12 +189,14 @@ impl fmt::Debug for Message {
             Message::FormExtraAction(a) => f.debug_tuple("FormExtraAction").field(a).finish(),
             Message::FormTest => f.write_str("FormTest"),
             Message::FormTested(r) => f.debug_tuple("FormTested").field(r).finish(),
+            Message::FormTestCancel => f.write_str("FormTestCancel"),
             Message::FormSave => f.write_str("FormSave"),
             Message::FormCancel => f.write_str("FormCancel"),
             Message::AddProtoDir => f.write_str("AddProtoDir"),
             Message::ProtoDirPicked(d) => f.debug_tuple("ProtoDirPicked").field(d).finish(),
             Message::RemoveProtoDir(d) => f.debug_tuple("RemoveProtoDir").field(d).finish(),
             Message::ReloadSchemas => f.write_str("ReloadSchemas"),
+            Message::CancelSchemas => f.write_str("CancelSchemas"),
             Message::SchemasLoaded(id, r) => f
                 .debug_tuple("SchemasLoaded")
                 .field(id)
@@ -182,6 +211,8 @@ impl fmt::Debug for Message {
                 .field(t)
                 .field(r)
                 .finish(),
+            Message::RefreshBounds => f.write_str("RefreshBounds"),
+            Message::CancelBounds => f.write_str("CancelBounds"),
             Message::ReadField(v) => f.debug_tuple("ReadField").field(v).finish(),
             Message::ReadStart => f.write_str("ReadStart"),
             Message::ReadMore => f.write_str("ReadMore"),
@@ -198,6 +229,7 @@ impl fmt::Debug for Message {
             Message::PaneResized(e) => f.debug_tuple("PaneResized").field(e).finish(),
             Message::LagLoaded(id, r) => f.debug_tuple("LagLoaded").field(id).field(r).finish(),
             Message::RefreshLag => f.write_str("RefreshLag"),
+            Message::CancelLag => f.write_str("CancelLag"),
             Message::LagScrolled(y) => f.debug_tuple("LagScrolled").field(y).finish(),
         }
     }
@@ -220,6 +252,7 @@ impl Message {
                 | Message::TableScrolled(..)
                 | Message::LagLoaded(..)
                 | Message::LagScrolled(_)
+                | Message::SecretDone(..)
         )
     }
 }
@@ -247,7 +280,7 @@ impl App {
             schemas,
             schema_error: None,
             schema_types: 0,
-            schemas_loading: false,
+            schema_task: None,
             schema_request: 0,
             clusters,
             selection: Selection::None,
@@ -255,6 +288,7 @@ impl App {
             delete_armed: None,
             notice: None,
             pending: HashMap::new(),
+            pending_secret_ops: PendingSecretOps::default(),
             form_test: None,
             reading: None,
             group_view: None,
@@ -296,22 +330,28 @@ impl App {
                 let Some(ClusterState {
                     connection: Connection::NeedsPassword { input },
                     ..
-                }) = self.clusters.get(&name)
+                }) = self.clusters.get_mut(&name)
                 else {
                     return Task::none();
                 };
                 if input.is_empty() {
                     return Task::none();
                 }
-                let password = input.clone();
-                // If the store refuses the password, this connection still uses it;
-                // the next one asks again.
-                let _ = self.secrets.set(&name, &password);
-                self.connect(name, Some(password))
+                // Taken out of the field: only the connect task and the store
+                // write hold it from here on.
+                let password = std::mem::take(input);
+                // If the store refuses the password, this connection still uses
+                // it (the notice says so); the next one asks again.
+                let store = self.secret_task(SecretOp::Set {
+                    profile: name.clone(),
+                    password: password.clone(),
+                });
+                Task::batch([store, self.connect(name, Some(password))])
             }
-            Message::Connected(name, result) => self.connected(name, result),
+            Message::Connected(name, attempt, result) => self.connected(name, attempt, result),
             Message::Disconnect(name) => {
                 self.cancel_pending(&name);
+                self.drop_password_fetch(&name);
                 if let Some(c) = self.clusters.get_mut(&name) {
                     c.reset();
                 }
@@ -323,18 +363,28 @@ impl App {
                 Task::none()
             }
             Message::TopicsLoaded(name, result) => {
-                if let Some(c) = self.clusters.get_mut(&name) {
+                // A list whose load was cancelled (or never started) stays as it is.
+                if let Some(c) = self.clusters.get_mut(&name)
+                    && c.topics == Load::Loading
+                {
                     c.topics = loaded(result);
                 }
                 Task::none()
             }
             Message::GroupsLoaded(name, result) => {
-                if let Some(c) = self.clusters.get_mut(&name) {
+                if let Some(c) = self.clusters.get_mut(&name)
+                    && c.groups == Load::Loading
+                {
                     c.groups = loaded(result);
                 }
                 Task::none()
             }
             Message::Refresh(name) => self.load_lists(name),
+            Message::CancelLists(name) => {
+                self.cancel_lists(&name);
+                Task::none()
+            }
+            Message::SecretDone(id, op, outcome) => self.secret_done(id, op, outcome),
             Message::TopicSearch(name, value) => {
                 if let Some(c) = self.clusters.get_mut(&name) {
                     c.topic_search = value;
@@ -372,10 +422,7 @@ impl App {
                 self.delete_armed = Some(name);
                 Task::none()
             }
-            Message::DeleteProfile(name) => {
-                self.delete_profile(name);
-                Task::none()
-            }
+            Message::DeleteProfile(name) => self.delete_profile(name),
             Message::FormChanged(field) => {
                 self.edit_form(|f| f.apply(field));
                 Task::none()
@@ -393,10 +440,11 @@ impl App {
                 }
                 Task::none()
             }
-            Message::FormSave => {
-                self.form_save();
+            Message::FormTestCancel => {
+                self.form_test_cancel();
                 Task::none()
             }
+            Message::FormSave => self.form_save(),
             Message::FormCancel => {
                 self.close_form();
                 Task::none()
@@ -426,12 +474,21 @@ impl App {
                 self.set_proto_dirs(dirs)
             }
             Message::ReloadSchemas => self.load_schemas(),
+            Message::CancelSchemas => {
+                self.cancel_schemas();
+                Task::none()
+            }
             Message::SchemasLoaded(id, result) => {
                 self.schemas_loaded(id, result);
                 Task::none()
             }
             Message::BoundsLoaded(profile, topic, result) => {
                 self.bounds_loaded(profile, topic, result);
+                Task::none()
+            }
+            Message::RefreshBounds => self.load_bounds(),
+            Message::CancelBounds => {
+                self.cancel_bounds();
                 Task::none()
             }
             Message::ReadField(field) => {
@@ -477,6 +534,10 @@ impl App {
                 Task::none()
             }
             Message::RefreshLag => self.refresh_lag(),
+            Message::CancelLag => {
+                self.cancel_lag();
+                Task::none()
+            }
             Message::LagScrolled(y) => {
                 self.lag_scrolled(y);
                 Task::none()
@@ -508,112 +569,10 @@ impl App {
         column(errors).push(main).into()
     }
 
-    /// Starts connecting `name`. `password` is used as given; otherwise SASL
-    /// profiles take it from the secret store or ask for it.
-    fn connect(&mut self, name: String, password: Option<String>) -> Task<Message> {
-        let Some(profile) = self.settings.profiles.iter().find(|p| p.name == name) else {
-            return Task::none();
-        };
-        let Some(state) = self.clusters.get_mut(&name) else {
-            return Task::none();
-        };
-        if matches!(
-            state.connection,
-            Connection::Connecting | Connection::Connected(_)
-        ) {
-            return Task::none();
-        }
-        let sasl = matches!(
-            profile.security,
-            Security::SaslPlaintext | Security::SaslSsl
-        );
-        let password = match password {
-            Some(p) => Some(p),
-            None if sasl => match self.secrets.get(&name) {
-                Ok(Some(p)) => Some(p),
-                // A store that cannot be read is treated like a missing password.
-                Ok(None) | Err(_) => {
-                    state.connection = Connection::NeedsPassword {
-                        input: String::new(),
-                    };
-                    return Task::none();
-                }
-            },
-            None => None,
-        };
-        state.connection = Connection::Connecting;
-        let profile = profile.clone();
-        let reply = name.clone();
-        let (task, handle) = Task::perform(
-            async move { Cluster::connect(&profile, password.as_deref()).await },
-            move |r| Message::Connected(reply, r),
-        )
-        .abortable();
-        self.cancel_pending(&name);
-        self.pending.entry(name).or_default().push(handle);
-        task
-    }
-
-    fn connected(&mut self, name: String, result: Result<Cluster, Error>) -> Task<Message> {
-        let Some(state) = self.clusters.get_mut(&name) else {
-            return Task::none();
-        };
-        // A result arriving after the attempt was cancelled is stale.
-        if !matches!(state.connection, Connection::Connecting) {
-            return Task::none();
-        }
-        match result {
-            Ok(cluster) => {
-                state.connection = Connection::Connected(cluster);
-                state.expanded = true;
-                self.load_lists(name)
-            }
-            Err(e) => {
-                if matches!(e, Error::Auth { .. }) {
-                    let _ = self.secrets.delete(&name);
-                }
-                state.connection = Connection::Failed(e.to_string());
-                Task::none()
-            }
-        }
-    }
-
-    /// (Re)loads the topic and group lists of a connected profile.
-    fn load_lists(&mut self, name: String) -> Task<Message> {
-        let Some(state) = self.clusters.get_mut(&name) else {
-            return Task::none();
-        };
-        let Connection::Connected(cluster) = &state.connection else {
-            return Task::none();
-        };
-        state.topics = Load::Loading;
-        state.groups = Load::Loading;
-        let (c, reply) = (cluster.clone(), name.clone());
-        let (topics, topics_handle) =
-            Task::perform(async move { c.topics(true).await }, move |r| {
-                Message::TopicsLoaded(reply, r)
-            })
-            .abortable();
-        let (c, reply) = (cluster.clone(), name.clone());
-        let (groups, groups_handle) = Task::perform(async move { c.groups().await }, move |r| {
-            Message::GroupsLoaded(reply, r)
-        })
-        .abortable();
-        self.cancel_pending(&name);
-        self.pending
-            .insert(name, vec![topics_handle, groups_handle]);
-        Task::batch([topics, groups])
-    }
-
-    fn cancel_pending(&mut self, name: &str) {
-        for handle in self.pending.remove(name).unwrap_or_default() {
-            handle.abort();
-        }
-    }
-
     /// Drops a profile's connection, running tasks and selection.
     pub(crate) fn forget_cluster(&mut self, name: &str) {
         self.cancel_pending(name);
+        self.drop_password_fetch(name);
         self.clusters.remove(name);
         if self.selection.profile() == Some(name) {
             self.selection = Selection::None;
@@ -653,11 +612,13 @@ impl App {
     /// walking and compiling a proto tree can take seconds. A result of an
     /// earlier load is dropped when it arrives.
     pub fn load_schemas(&mut self) -> Task<Message> {
-        self.schema_request += 1;
-        self.schemas_loading = true;
-        let id = self.schema_request;
+        if let Some(handle) = self.schema_task.take() {
+            handle.abort();
+        }
+        let id = self.next_run_id();
+        self.schema_request = id;
         let dirs = self.settings.proto_dirs.clone();
-        Task::perform(
+        let (task, handle) = Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || SchemaSet::load_lenient(&dirs))
                     .await
@@ -667,6 +628,23 @@ impl App {
             },
             move |r| Message::SchemasLoaded(id, r),
         )
+        .abortable();
+        self.schema_task = Some(handle);
+        task
+    }
+
+    /// A schema load is running.
+    pub fn schemas_loading(&self) -> bool {
+        self.schema_task.is_some()
+    }
+
+    /// Stops the running schema load; the schemas loaded before stay. The
+    /// compile already under way finishes on its thread and is dropped.
+    fn cancel_schemas(&mut self) {
+        if let Some(handle) = self.schema_task.take() {
+            handle.abort();
+            self.schema_request = self.next_run_id();
+        }
     }
 
     /// The types that compile are used; the files that failed are shown.
@@ -675,7 +653,7 @@ impl App {
         if id != self.schema_request {
             return;
         }
-        self.schemas_loading = false;
+        self.schema_task = None;
         match result {
             Ok((schemas, failures)) => {
                 self.decoder_options = decoder_options(&schemas);
@@ -729,11 +707,50 @@ pub mod test_support {
     use std::sync::Arc;
 
     use kafka_explorer_core::{
-        Cluster, Decoded, MemoryStore, Profile, Record, SaslMechanism, Security, Settings,
+        Cluster, Decoded, MemoryStore, Profile, Record, SaslMechanism, SecretStore, Security,
+        Settings,
     };
 
-    use super::App;
+    use super::{App, Message};
     use crate::state::Connection;
+    use crate::state::secrets::run_secret_op;
+
+    /// Runs the queued password store operations in place of their background
+    /// tasks, in order, and hands each result to `update`, until none is left.
+    pub fn settle(a: &mut App) {
+        while let Some((id, op)) = a.pending_secret_ops.first_queued() {
+            let outcome = run_secret_op(&*a.secrets, &op);
+            let _ = a.update(Message::SecretDone(id, op.redacted(), outcome));
+            assert!(
+                !a.pending_secret_ops.contains(id),
+                "the result of operation {id} was not taken"
+            );
+        }
+    }
+
+    /// The id of `profile`'s latest connect attempt.
+    pub fn attempt(a: &App, profile: &str) -> u64 {
+        a.clusters[profile].attempt
+    }
+
+    /// Fills the open form with a plaintext profile `name` at localhost:9092.
+    pub fn fill_plain_form(a: &mut App, name: &str) {
+        let f = a.form.as_mut().expect("the form is open");
+        f.name = name.into();
+        f.bootstrap_servers = "localhost:9092".into();
+    }
+
+    /// Creates the SASL profile `name` with `password` through the form.
+    pub fn save_new_sasl_profile(a: &mut App, name: &str, password: &str) {
+        let _ = a.update(Message::NewProfile);
+        fill_plain_form(a, name);
+        let f = a.form.as_mut().unwrap();
+        f.security = Security::SaslPlaintext;
+        f.username = "u".into();
+        f.password = password.into();
+        let _ = a.update(Message::FormSave);
+        assert!(a.form.is_none(), "the form was saved");
+    }
 
     /// An `App` together with the temporary folder holding its settings file;
     /// the folder is removed when the test drops it.
@@ -758,6 +775,11 @@ pub mod test_support {
     /// Writes `profiles` to a settings file in a fresh temporary folder and opens
     /// an `App` over it with an in-memory secret store.
     pub fn app_with(profiles: Vec<Profile>) -> TestApp {
+        app_with_store(profiles, Arc::new(MemoryStore::default()))
+    }
+
+    /// As `app_with`, over the given secret store.
+    pub fn app_with_store(profiles: Vec<Profile>, store: Arc<dyn SecretStore>) -> TestApp {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         Settings {
@@ -767,7 +789,7 @@ pub mod test_support {
         .save(&path)
         .unwrap();
         TestApp {
-            app: App::new(path, Arc::new(MemoryStore::default())),
+            app: App::new(path, store),
             _dir: dir,
         }
     }
@@ -811,6 +833,63 @@ pub mod test_support {
         a
     }
 
+    /// A store over `MemoryStore` whose `get`, `set` or `delete` fail, as a
+    /// locked or denied keychain would.
+    #[derive(Default)]
+    pub struct Failing<const GET: bool, const SET: bool, const DELETE: bool> {
+        inner: MemoryStore,
+    }
+
+    pub type FailingGet = Failing<true, false, false>;
+    pub type FailingSet = Failing<false, true, false>;
+    pub type FailingDelete = Failing<false, false, true>;
+
+    impl<const GET: bool, const SET: bool, const DELETE: bool> Failing<GET, SET, DELETE> {
+        /// The store with `password` already stored for `profile`.
+        pub fn with(profile: &str, password: &str) -> Self {
+            let s = Self::default();
+            s.inner.set(profile, password).unwrap();
+            s
+        }
+
+        /// What is really stored, whatever fails.
+        pub fn stored(&self, profile: &str) -> Option<String> {
+            self.inner.get(profile).unwrap()
+        }
+    }
+
+    fn refused(what: &str) -> kafka_explorer_core::Error {
+        kafka_explorer_core::Error::Other {
+            detail: what.into(),
+        }
+    }
+
+    impl<const GET: bool, const SET: bool, const DELETE: bool> SecretStore
+        for Failing<GET, SET, DELETE>
+    {
+        fn get(&self, profile: &str) -> kafka_explorer_core::Result<Option<String>> {
+            if GET {
+                return Err(refused("locked"));
+            }
+            self.inner.get(profile)
+        }
+        fn set(&self, profile: &str, password: &str) -> kafka_explorer_core::Result<()> {
+            if SET {
+                return Err(refused("denied"));
+            }
+            self.inner.set(profile, password)
+        }
+        fn delete(&self, profile: &str) -> kafka_explorer_core::Result<()> {
+            if DELETE {
+                return Err(refused("denied"));
+            }
+            self.inner.delete(profile)
+        }
+        fn persistent(&self) -> bool {
+            false
+        }
+    }
+
     /// A text record at `partition`/`offset`.
     pub fn rec(partition: i32, offset: i64) -> Record {
         Record {
@@ -835,8 +914,12 @@ mod tests {
         DecoderChoice, Error, MemoryStore, ReadEvent, Security, TopicSummary,
     };
 
-    use super::test_support::{app_with, connected_app, plain, rec, sasl};
+    use super::test_support::{
+        FailingDelete, FailingGet, FailingSet, app_with, app_with_store, attempt, connected_app,
+        fill_plain_form, plain, rec, sasl, save_new_sasl_profile, settle,
+    };
     use super::{App, Message};
+    use crate::state::secrets::{SecretOp, SecretOutcome};
     use crate::state::{
         Connection, FormField, Load, ReadField, ReadStatus, Selection, StartChoice,
     };
@@ -866,6 +949,7 @@ mod tests {
     fn connecting_can_be_cancelled_and_late_result_is_ignored() {
         let mut a = app_with(vec![plain("local")]);
         let _ = a.update(Message::Connect("local".into()));
+        let id = attempt(&a, "local");
         let _ = a.update(Message::Disconnect("local".into()));
         assert!(matches!(
             a.clusters["local"].connection,
@@ -873,6 +957,7 @@ mod tests {
         ));
         let _ = a.update(Message::Connected(
             "local".into(),
+            id,
             Err(Error::Timeout {
                 detail: "late".into(),
             }),
@@ -887,6 +972,7 @@ mod tests {
     fn sasl_without_stored_password_asks_for_it() {
         let mut a = app_with(vec![sasl("stage")]);
         let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
         assert!(matches!(
             a.clusters["stage"].connection,
             Connection::NeedsPassword { .. }
@@ -904,12 +990,15 @@ mod tests {
         let mut a = app_with(vec![sasl("stage")]);
         a.secrets.set("stage", "pw").unwrap();
         let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
         assert!(matches!(
             a.clusters["stage"].connection,
             Connection::Connecting
         ));
+        let id = attempt(&a, "stage");
         let _ = a.update(Message::Connected(
             "stage".into(),
+            id,
             Err(Error::Auth {
                 detail: "bad".into(),
             }),
@@ -918,8 +1007,10 @@ mod tests {
             a.clusters["stage"].connection,
             Connection::Failed(_)
         ));
+        settle(&mut a);
         assert_eq!(a.secrets.get("stage").unwrap(), None);
         let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
         assert!(matches!(
             a.clusters["stage"].connection,
             Connection::NeedsPassword { .. }
@@ -930,8 +1021,10 @@ mod tests {
     fn failed_connection_keeps_message_and_ui_usable() {
         let mut a = app_with(vec![plain("local")]);
         let _ = a.update(Message::Connect("local".into()));
+        let id = attempt(&a, "local");
         let _ = a.update(Message::Connected(
             "local".into(),
+            id,
             Err(Error::Connect {
                 detail: "refused".into(),
             }),
@@ -948,7 +1041,9 @@ mod tests {
 
     #[test]
     fn topics_loaded_and_filtered() {
-        let mut a = app_with(vec![plain("local")]);
+        // A list takes a result only while it loads (a cancelled load drops it).
+        let mut a = connected_app("local");
+        let _ = a.update(Message::Refresh("local".into()));
         let t = |n: &str| TopicSummary {
             name: n.into(),
             partitions: 1,
@@ -1017,6 +1112,7 @@ mod tests {
         f.username = "u".into();
         f.password = "s3cret".into();
         let _ = a.update(Message::FormSave);
+        settle(&mut a);
         assert!(a.form.is_none());
         assert_eq!(a.settings.profiles[0].name, "stage");
         assert_eq!(a.secrets.get("stage").unwrap(), Some("s3cret".into()));
@@ -1062,6 +1158,7 @@ mod tests {
         let _ = a.update(Message::EditProfile("old".into()));
         a.form.as_mut().unwrap().name = "new".into();
         let _ = a.update(Message::FormSave);
+        settle(&mut a);
         assert_eq!(a.secrets.get("old").unwrap(), None);
         assert_eq!(a.secrets.get("new").unwrap(), Some("pw".into()));
         assert_eq!(a.settings.profiles[0].topic_decoders.len(), 1);
@@ -1088,6 +1185,7 @@ mod tests {
         let mut a = app_with(vec![sasl("stage")]);
         a.secrets.set("stage", "pw").unwrap();
         let _ = a.update(Message::DeleteProfile("stage".into()));
+        settle(&mut a);
         assert!(a.settings.profiles.is_empty());
         assert!(!a.clusters.contains_key("stage"));
         assert_eq!(a.secrets.get("stage").unwrap(), None);
@@ -1139,7 +1237,7 @@ mod tests {
     /// Delivers the result of the running schema load, as its task would:
     /// the load runs off the UI thread, so `update` only starts it.
     fn finish_schema_load(a: &mut App) {
-        assert!(a.schemas_loading, "no schema load running");
+        assert!(a.schemas_loading(), "no schema load running");
         let loaded = kafka_explorer_core::SchemaSet::load_lenient(&a.settings.proto_dirs);
         let _ = a.update(Message::SchemasLoaded(a.schema_request, Ok(loaded)));
     }
@@ -1149,17 +1247,17 @@ mod tests {
         let mut a = app_with(vec![]);
         let _ = a.update(Message::ProtoDirPicked(Some(core_fixtures().join("proto"))));
         // `update` only starts the load.
-        assert!(a.schemas_loading);
+        assert!(a.schemas_loading());
         assert!(a.schemas.message_types().is_empty());
         let first = a.schema_request;
         let early = kafka_explorer_core::SchemaSet::load_lenient(&a.settings.proto_dirs);
         let _ = a.update(Message::ReloadSchemas);
         // The first request's answer is superseded by the reload.
         let _ = a.update(Message::SchemasLoaded(first, Ok(early)));
-        assert!(a.schemas_loading);
+        assert!(a.schemas_loading());
         assert!(a.schemas.message_types().is_empty());
         finish_schema_load(&mut a);
-        assert!(!a.schemas_loading);
+        assert!(!a.schemas_loading());
         assert_eq!(a.schemas.message_types().len(), 2);
         assert_eq!(a.schema_types, 2);
     }
@@ -1329,6 +1427,257 @@ mod tests {
         let x = a.reading.as_ref().unwrap();
         assert_eq!(x.topic, "b");
         assert_eq!((x.window.len(), x.status.clone()), (0, ReadStatus::Running));
+    }
+
+    #[test]
+    fn connect_with_stored_password_goes_through_a_background_fetch() {
+        let mut a = app_with(vec![sasl("stage")]);
+        a.secrets.set("stage", "pw").unwrap();
+        let _ = a.update(Message::Connect("stage".into()));
+        // `update` did not read the store.
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Connecting
+        ));
+        assert_eq!(a.pending_secret_ops.len(), 1);
+        settle(&mut a);
+        // The password was found: connecting goes on.
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Connecting
+        ));
+    }
+
+    #[test]
+    fn connect_without_stored_password_asks_after_the_fetch() {
+        let mut a = app_with(vec![sasl("stage")]);
+        let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::NeedsPassword { .. }
+        ));
+    }
+
+    #[test]
+    fn unreadable_store_asks_for_the_password() {
+        let mut a = app_with_store(vec![sasl("stage")], Arc::new(FailingGet::default()));
+        let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::NeedsPassword { .. }
+        ));
+    }
+
+    #[test]
+    fn cancelled_connect_ignores_a_late_fetch() {
+        let mut a = app_with(vec![sasl("stage")]);
+        a.secrets.set("stage", "pw").unwrap();
+        let _ = a.update(Message::Connect("stage".into()));
+        let _ = a.update(Message::Disconnect("stage".into()));
+        settle(&mut a);
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Disconnected
+        ));
+    }
+
+    #[test]
+    fn late_fetch_of_a_cancelled_connect_is_dropped_when_it_arrives() {
+        let mut a = app_with(vec![sasl("stage")]);
+        let _ = a.update(Message::Connect("stage".into()));
+        let id = attempt(&a, "stage");
+        let _ = a.update(Message::Disconnect("stage".into()));
+        assert!(a.pending_secret_ops.is_empty());
+        // The blocking read finished anyway and its result arrives.
+        let _ = a.update(Message::SecretDone(
+            id,
+            SecretOp::Get {
+                profile: "stage".into(),
+            },
+            SecretOutcome::Fetched(None),
+        ));
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Disconnected
+        ));
+    }
+
+    #[test]
+    fn result_of_a_superseded_connect_attempt_is_ignored() {
+        let mut a = app_with(vec![plain("local")]);
+        let _ = a.update(Message::Connect("local".into()));
+        let first = attempt(&a, "local");
+        let _ = a.update(Message::Disconnect("local".into()));
+        let _ = a.update(Message::Connect("local".into()));
+        assert_ne!(attempt(&a, "local"), first);
+        let _ = a.update(Message::Connected(
+            "local".into(),
+            first,
+            Err(Error::Connect {
+                detail: "late".into(),
+            }),
+        ));
+        assert!(matches!(
+            a.clusters["local"].connection,
+            Connection::Connecting
+        ));
+    }
+
+    #[test]
+    fn typed_password_is_handed_over_and_not_kept() {
+        let mut a = app_with(vec![sasl("stage")]);
+        let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
+        let _ = a.update(Message::PasswordInput("stage".into(), "s3cret".into()));
+        let _ = a.update(Message::PasswordSubmit("stage".into()));
+        // Connecting with the typed password; the field's text is gone.
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Connecting
+        ));
+        // The write is queued, but the app keeps it without the password.
+        assert_eq!(a.pending_secret_ops.len(), 1);
+        assert!(a.pending_secret_ops.ops().all(|op| *op == op.redacted()));
+        settle(&mut a);
+        assert_eq!(a.secrets.get("stage").unwrap(), Some("s3cret".into()));
+    }
+
+    #[test]
+    fn failed_password_write_on_submit_shows_a_notice_and_connects() {
+        let mut a = app_with_store(vec![sasl("stage")], Arc::new(FailingSet::default()));
+        let _ = a.update(Message::Connect("stage".into()));
+        settle(&mut a);
+        let _ = a.update(Message::PasswordInput("stage".into(), "pw".into()));
+        let _ = a.update(Message::PasswordSubmit("stage".into()));
+        settle(&mut a);
+        let notice = a.notice.as_deref().expect("notice");
+        assert!(
+            notice.contains(crate::strings::PASSWORD_SAVE_FAILED),
+            "{notice}"
+        );
+        assert!(matches!(
+            a.clusters["stage"].connection,
+            Connection::Connecting
+        ));
+    }
+
+    #[test]
+    fn message_debug_masks_secret_done() {
+        let m = Message::SecretDone(
+            1,
+            SecretOp::Set {
+                profile: "p".into(),
+                password: "s3cret".into(),
+            },
+            SecretOutcome::Fetched(Some("t0ps3cret".into())),
+        );
+        let out = format!("{m:?}");
+        assert!(!out.contains("s3cret"), "{out}");
+        assert!(out.contains("SecretDone"), "{out}");
+        let rename = SecretOp::Rename {
+            from: "a".into(),
+            to: "b".into(),
+            new_password: Some("s3cret".into()),
+        };
+        assert!(!format!("{rename:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn failed_store_write_keeps_the_profile_and_shows_a_notice() {
+        let mut a = app_with_store(vec![], Arc::new(FailingSet::default()));
+        save_new_sasl_profile(&mut a, "stage", "pw");
+        settle(&mut a);
+        assert_eq!(a.settings.profiles.len(), 1);
+        assert!(a.notice.is_some());
+    }
+
+    #[test]
+    fn failed_store_delete_on_profile_removal_shows_a_notice() {
+        let store = Arc::new(FailingDelete::with("stage", "pw"));
+        let mut a = app_with_store(vec![sasl("stage")], store.clone());
+        let _ = a.update(Message::DeleteProfile("stage".into()));
+        settle(&mut a);
+        assert!(a.settings.profiles.is_empty());
+        let notice = a.notice.as_deref().expect("notice");
+        assert!(
+            notice.contains(crate::strings::PASSWORD_DELETE_FAILED),
+            "{notice}"
+        );
+        assert_eq!(store.stored("stage"), Some("pw".into()));
+    }
+
+    #[test]
+    fn cancel_lists_returns_to_idle_and_ignores_late_results() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::Refresh("local".into()));
+        assert_eq!(a.clusters["local"].topics, Load::Loading);
+        let _ = a.update(Message::CancelLists("local".into()));
+        assert_eq!(
+            (
+                a.clusters["local"].topics.clone(),
+                a.clusters["local"].groups.clone()
+            ),
+            (Load::Idle, Load::Idle)
+        );
+        let _ = a.update(Message::TopicsLoaded("local".into(), Ok(vec![])));
+        assert_eq!(a.clusters["local"].topics, Load::Idle);
+    }
+
+    #[test]
+    fn cancel_bounds_lag_schemas_and_form_test() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::CancelBounds);
+        assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Idle);
+        let _ = a.update(Message::SelectGroup("local".into(), "g".into()));
+        let _ = a.update(Message::CancelLag);
+        assert_eq!(a.group_view.as_ref().unwrap().lag, Load::Idle);
+        let _ = a.update(Message::ReloadSchemas);
+        let _ = a.update(Message::CancelSchemas);
+        assert!(!a.schemas_loading());
+        let _ = a.update(Message::NewProfile);
+        fill_plain_form(&mut a, "x");
+        let _ = a.update(Message::FormTest);
+        let _ = a.update(Message::FormTestCancel);
+        assert_eq!(a.form.as_ref().unwrap().test, Load::Idle);
+    }
+
+    #[test]
+    fn cancelled_loads_drop_their_late_results() {
+        let mut a = connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "orders".into()));
+        let _ = a.update(Message::CancelBounds);
+        let _ = a.update(Message::BoundsLoaded(
+            "local".into(),
+            "orders".into(),
+            Ok(vec![]),
+        ));
+        assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Idle);
+        // «Обновить» next to "not loaded" loads them again.
+        let _ = a.update(Message::RefreshBounds);
+        assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Loading);
+
+        let _ = a.update(Message::SelectGroup("local".into(), "g".into()));
+        let id = a.group_view.as_ref().unwrap().request_id;
+        let _ = a.update(Message::CancelLag);
+        let _ = a.update(Message::LagLoaded(id, Ok(vec![])));
+        assert_eq!(a.group_view.as_ref().unwrap().lag, Load::Idle);
+
+        let _ = a.update(Message::ReloadSchemas);
+        let id = a.schema_request;
+        let _ = a.update(Message::CancelSchemas);
+        let loaded = kafka_explorer_core::SchemaSet::load_lenient(&[core_fixtures().join("proto")]);
+        let _ = a.update(Message::SchemasLoaded(id, Ok(loaded)));
+        assert!(a.schemas.message_types().is_empty());
+
+        let _ = a.update(Message::NewProfile);
+        fill_plain_form(&mut a, "x");
+        let _ = a.update(Message::FormTest);
+        let _ = a.update(Message::FormTestCancel);
+        let _ = a.update(Message::FormTested(Ok(())));
+        assert_eq!(a.form.as_ref().unwrap().test, Load::Idle);
     }
 
     #[test]

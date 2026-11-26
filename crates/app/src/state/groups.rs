@@ -96,6 +96,26 @@ impl App {
         };
     }
 
+    /// Stops the lag request; the screen shows "not loaded" with «Обновить».
+    /// The request moves to a fresh id, so its late answer is dropped.
+    pub(crate) fn cancel_lag(&mut self) {
+        if self
+            .group_view
+            .as_ref()
+            .is_none_or(|gv| gv.lag != Load::Loading)
+        {
+            return;
+        }
+        if let Some(handle) = self.lag_handle.take() {
+            handle.abort();
+        }
+        let id = self.next_run_id();
+        if let Some(gv) = &mut self.group_view {
+            gv.request_id = id;
+            gv.lag = Load::Idle;
+        }
+    }
+
     pub(crate) fn lag_scrolled(&mut self, y: f32) {
         if let Some(gv) = &mut self.group_view {
             gv.scroll_y = y;

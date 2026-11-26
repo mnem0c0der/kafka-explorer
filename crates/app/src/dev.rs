@@ -28,6 +28,14 @@ pub enum Step {
         group: String,
     },
     RefreshLag,
+    /// «Обновить» of a profile's lists.
+    Refresh(String),
+    /// «Отмена» beside a profile's loading lists.
+    CancelLists(String),
+    /// «Отмена» beside the loading partition bounds.
+    CancelBounds,
+    /// «Отмена» beside the loading group lag.
+    CancelLag,
     Read,
     More,
     Stop,
@@ -70,6 +78,10 @@ fn parse_step(step: &str) -> Option<Step> {
         "select-topic" => pair().map(|(profile, topic)| Step::SelectTopic { profile, topic }),
         "select-group" => pair().map(|(profile, group)| Step::SelectGroup { profile, group }),
         "refresh-lag" if arg.is_empty() => Some(Step::RefreshLag),
+        "refresh" => named(Step::Refresh),
+        "cancel-lists" => named(Step::CancelLists),
+        "cancel-bounds" if arg.is_empty() => Some(Step::CancelBounds),
+        "cancel-lag" if arg.is_empty() => Some(Step::CancelLag),
         "read" if arg.is_empty() => Some(Step::Read),
         "more" if arg.is_empty() => Some(Step::More),
         "stop" if arg.is_empty() => Some(Step::Stop),
@@ -153,6 +165,10 @@ fn step_task(step: Step) -> Task<Message> {
         Step::SelectTopic { profile, topic } => Task::done(Message::SelectTopic(profile, topic)),
         Step::SelectGroup { profile, group } => Task::done(Message::SelectGroup(profile, group)),
         Step::RefreshLag => Task::done(Message::RefreshLag),
+        Step::Refresh(p) => Task::done(Message::Refresh(p)),
+        Step::CancelLists(p) => Task::done(Message::CancelLists(p)),
+        Step::CancelBounds => Task::done(Message::CancelBounds),
+        Step::CancelLag => Task::done(Message::CancelLag),
         Step::Read => Task::done(Message::ReadStart),
         Step::More => Task::done(Message::ReadMore),
         Step::Stop => Task::done(Message::ReadStop),
@@ -247,6 +263,26 @@ mod tests {
                 Ok(Step::Tab(DetailTab::Value)),
                 Ok(Step::Tab(DetailTab::Key)),
                 Ok(Step::Tab(DetailTab::Headers)),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_refresh_and_cancel_steps() {
+        assert_eq!(
+            parse(
+                "refresh:local;cancel-lists:local;cancel-bounds;cancel-lag;\
+                 refresh;cancel-lists;cancel-bounds:x;cancel-lag:x"
+            ),
+            vec![
+                Ok(Step::Refresh("local".into())),
+                Ok(Step::CancelLists("local".into())),
+                Ok(Step::CancelBounds),
+                Ok(Step::CancelLag),
+                Err("refresh".into()),
+                Err("cancel-lists".into()),
+                Err("cancel-bounds:x".into()),
+                Err("cancel-lag:x".into()),
             ]
         );
     }

@@ -8,6 +8,7 @@ use iced::Task;
 use iced::widget::text_editor;
 use kafka_explorer_core::{Cluster, Profile, SaslMechanism, Security};
 
+use super::secrets::SecretOp;
 use super::{ClusterState, Load, Masked};
 use crate::app::{App, Message};
 use crate::strings;
@@ -251,30 +252,37 @@ impl App {
     }
 
     /// Connects with the form's profile and password (or the stored one when
-    /// the field is empty) and reports the result in `form.test`.
+    /// the field is empty, read inside the check's task) and reports the
+    /// result in `form.test`.
     pub(crate) fn form_test(&mut self) -> Task<Message> {
+        let Some(form) = &self.form else {
+            return Task::none();
+        };
+        let profile = form.to_profile(&self.settings.profiles);
+        let typed = (form.uses_sasl() && !form.password.is_empty()).then(|| form.password.clone());
+        let lookup = match &form.original_name {
+            Some(name) if form.uses_sasl() && typed.is_none() => {
+                Some(self.password_lookup(name.clone()))
+            }
+            _ => None,
+        };
         let Some(form) = &mut self.form else {
             return Task::none();
         };
-        let profile = match form.to_profile(&self.settings.profiles) {
+        let profile = match profile {
             Ok(p) => p,
             Err(e) => {
                 form.test = Load::Failed(e);
                 return Task::none();
             }
         };
-        let password = if !form.uses_sasl() {
-            None
-        } else if !form.password.is_empty() {
-            Some(form.password.clone())
-        } else {
-            form.original_name
-                .as_deref()
-                .and_then(|n| self.secrets.get(n).ok().flatten())
-        };
         form.test = Load::Loading;
         let (task, handle) = Task::perform(
             async move {
+                let password = match lookup {
+                    Some(lookup) => lookup.await,
+                    None => typed,
+                };
                 Cluster::connect(&profile, password.as_deref())
                     .await
                     .map(drop)
@@ -288,18 +296,32 @@ impl App {
         task
     }
 
-    /// Saves the form's profile and password and closes the form; on any
-    /// error the form stays open with the message.
-    pub(crate) fn form_save(&mut self) {
+    /// Stops the running connection check; the form shows no result.
+    pub(crate) fn form_test_cancel(&mut self) {
+        if let Some(form) = &mut self.form
+            && form.test == Load::Loading
+        {
+            if let Some(handle) = self.form_test.take() {
+                handle.abort();
+            }
+            form.test = Load::Idle;
+        }
+    }
+
+    /// Saves the form's profile and closes the form; on an error of the
+    /// profile or the settings file the form stays open with the message.
+    /// The password is then stored in the background; a failure there is a
+    /// notice and leaves the saved profile as it is.
+    pub(crate) fn form_save(&mut self) -> Task<Message> {
         let Some(mut form) = self.form.take() else {
-            return;
+            return Task::none();
         };
         let profile = match form.to_profile(&self.settings.profiles) {
             Ok(p) => p,
             Err(e) => {
                 form.error = Some(e);
                 self.form = Some(form);
-                return;
+                return Task::none();
             }
         };
         let mut settings = self.settings.clone();
@@ -315,51 +337,48 @@ impl App {
         if let Err(e) = self.save_settings(settings) {
             form.error = Some(e);
             self.form = Some(form);
-            return;
+            return Task::none();
         }
         self.close_form();
 
-        let mut password = Some(form.password).filter(|p| !p.is_empty());
-        // The old name's entry, removed only once the new one is stored.
-        let mut old_entry = None;
-        if let Some(old) = form.original_name {
-            self.forget_cluster(&old);
-            if old != profile.name {
-                match self.secrets.get(&old) {
-                    Ok(moved) => {
-                        password = password.or(moved);
-                        old_entry = Some(old);
-                    }
-                    // Locked or denied: the old entry stays where it is.
-                    Err(e) => {
-                        self.notice = Some(format!("{} {e}", strings::PASSWORD_SAVE_FAILED));
-                    }
-                }
-            }
+        let password = Some(form.password).filter(|p| !p.is_empty());
+        if let Some(old) = &form.original_name {
+            self.forget_cluster(old);
         }
+        let renamed_from = form.original_name.filter(|old| *old != profile.name);
         self.clusters
             .insert(profile.name.clone(), ClusterState::new());
-        let stored = if !uses_sasl(&profile.security) {
-            self.secrets.delete(&profile.name)
-        } else if let Some(p) = password {
-            self.secrets.set(&profile.name, &p)
+        let name = profile.name;
+        let ops = if !uses_sasl(&profile.security) {
+            // No password any more, under either name.
+            std::iter::once(SecretOp::Delete { profile: name })
+                .chain(renamed_from.map(|old| SecretOp::Delete { profile: old }))
+                .collect()
+        } else if let Some(from) = renamed_from {
+            // The old entry is removed only once the new one is stored.
+            vec![SecretOp::Rename {
+                from,
+                to: name,
+                new_password: password,
+            }]
+        } else if let Some(password) = password {
+            vec![SecretOp::Set {
+                profile: name,
+                password,
+            }]
         } else {
-            Ok(())
+            vec![]
         };
-        match stored {
-            Ok(()) => {
-                if let Some(old) = old_entry {
-                    let _ = self.secrets.delete(&old);
-                }
-            }
-            Err(e) => {
-                self.notice = Some(format!("{} {e}", strings::PASSWORD_SAVE_FAILED));
-            }
-        }
+        Task::batch(
+            ops.into_iter()
+                .map(|op| self.secret_task(op))
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// Deletes a profile with its password and connection (the confirmed action).
-    pub(crate) fn delete_profile(&mut self, name: String) {
+    /// The password is deleted in the background; a failure there is a notice.
+    pub(crate) fn delete_profile(&mut self, name: String) -> Task<Message> {
         self.delete_armed = None;
         let mut settings = self.settings.clone();
         settings.profiles.retain(|p| p.name != name);
@@ -368,10 +387,9 @@ impl App {
                 Some(form) => form.error = Some(e),
                 None => self.notice = Some(e),
             }
-            return;
+            return Task::none();
         }
         self.forget_cluster(&name);
-        let _ = self.secrets.delete(&name);
         if self
             .form
             .as_ref()
@@ -379,6 +397,7 @@ impl App {
         {
             self.close_form();
         }
+        self.secret_task(SecretOp::Delete { profile: name })
     }
 }
 
@@ -510,6 +529,7 @@ mod tests {
         let _ = a.update(Message::EditProfile("old".into()));
         a.form.as_mut().unwrap().name = "new".into();
         let _ = a.update(Message::FormSave);
+        crate::app::test_support::settle(&mut a);
         (a, store)
     }
 

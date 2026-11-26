@@ -115,8 +115,9 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
         Selection::Topic { profile, topic } if profile == name => Some(topic.as_str()),
         _ => None,
     };
+    let cancel = || Message::CancelLists(name.to_string());
     let topics = state.visible_topics();
-    let topics_list = list_or_status(&state.topics, |_| {
+    let topics_list = list_or_status(&state.topics, cancel(), |_| {
         virtual_list(
             topics.len(),
             state.topics_scroll,
@@ -141,7 +142,7 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
         Selection::Group { profile, group } if profile == name => Some(group.as_str()),
         _ => None,
     };
-    let groups_list = list_or_status(&state.groups, |groups| {
+    let groups_list = list_or_status(&state.groups, cancel(), |groups| {
         virtual_list(
             groups.len(),
             state.groups_scroll,
@@ -189,14 +190,29 @@ fn section(title: &str, count: Option<usize>) -> Element<'_, Message> {
     text(label).size(14).into()
 }
 
-/// The list when it is loaded and not empty; otherwise a status line.
+/// The list when it is loaded and not empty; otherwise a status line. While
+/// loading, `cancel` is on the button beside the indicator; after a cancel the
+/// list is "not loaded" and «Обновить» above it loads it again.
 fn list_or_status<'a, T>(
     load: &'a Load<Vec<T>>,
+    cancel: Message,
     list: impl FnOnce(&'a [T]) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
     match load {
-        Load::Idle => space().into(),
-        Load::Loading => text(strings::LOADING).size(ROW_TEXT_SIZE).into(),
+        Load::Idle => text(strings::NOT_LOADED)
+            .size(ROW_TEXT_SIZE)
+            .style(text::secondary)
+            .into(),
+        Load::Loading => row![
+            text(strings::LOADING).size(ROW_TEXT_SIZE),
+            button(text(strings::CANCEL).size(ROW_TEXT_SIZE))
+                .on_press(cancel)
+                .style(button::secondary)
+                .padding([0, 6]),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
         Load::Failed(message) => text(message.as_str())
             .size(ROW_TEXT_SIZE)
             .style(text::danger)
@@ -320,15 +336,31 @@ fn footer(app: &App) -> Element<'_, Message> {
             small(strings::RELOAD_SCHEMAS, Message::ReloadSchemas),
         ]
         .spacing(4),
-        text(if app.schemas_loading {
-            strings::SCHEMAS_LOADING.to_string()
-        } else {
-            format!("{} {}", strings::TYPES_FOUND, app.schema_types)
-        })
-        .size(ROW_TEXT_SIZE)
-        .style(text::secondary),
+        schema_status(app),
     ]
     .spacing(6)
     .padding(8)
+    .into()
+}
+
+/// The number of loaded types, or the running load with its cancel button.
+fn schema_status(app: &App) -> Element<'_, Message> {
+    if !app.schemas_loading() {
+        return text(format!("{} {}", strings::TYPES_FOUND, app.schema_types))
+            .size(ROW_TEXT_SIZE)
+            .style(text::secondary)
+            .into();
+    }
+    row![
+        text(strings::SCHEMAS_LOADING)
+            .size(ROW_TEXT_SIZE)
+            .style(text::secondary),
+        button(text(strings::CANCEL).size(ROW_TEXT_SIZE))
+            .on_press(Message::CancelSchemas)
+            .style(button::secondary)
+            .padding([0, 6]),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
     .into()
 }

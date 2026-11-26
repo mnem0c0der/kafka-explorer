@@ -118,7 +118,7 @@ pub fn view<'a>(app: &'a App, form: &'a ProfileForm) -> Element<'a, Message> {
                     .secure(true)
                     .on_input(|v| Message::FormChanged(FormField::Password(v))),
             ));
-        if !app.secrets.persistent() {
+        if !app.passwords_persist() {
             fields = fields.push(hint(strings::PASSWORD_NOT_STORED));
         }
     }
@@ -197,7 +197,20 @@ fn buttons<'a>(app: &'a App, form: &'a ProfileForm) -> Element<'a, Message> {
 fn test_result(test: &Load<()>) -> Option<Element<'_, Message>> {
     let line = match test {
         Load::Idle => return None,
-        Load::Loading => text(strings::TESTING),
+        Load::Loading => {
+            return Some(
+                row![
+                    text(strings::TESTING).size(LABEL_SIZE),
+                    button(text(strings::CANCEL).size(LABEL_SIZE))
+                        .on_press(Message::FormTestCancel)
+                        .style(button::secondary)
+                        .padding([2, 8]),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        }
         Load::Ready(()) => text(strings::TEST_OK).style(text::success),
         Load::Failed(message) => text(message.as_str()).style(text::danger),
     };

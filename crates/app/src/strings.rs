@@ -14,6 +14,8 @@ pub const RETRY: &str = "Повторить";
 pub const CONNECTING: &str = "Подключение…";
 pub const LOADING: &str = "Загрузка…";
 pub const EMPTY_LIST: &str = "Пусто";
+/// A load that was cancelled; the refresh button next to it starts it again.
+pub const NOT_LOADED: &str = "Не загружено";
 
 pub const PASSWORD: &str = "Пароль";
 pub const SEARCH_TOPICS: &str = "Поиск по имени";
@@ -61,6 +63,7 @@ pub const EXTRA_PASSWORD: &str = "пароль не задаётся в допо
 pub const SETTINGS_READ_ONLY: &str =
     "Изменения не сохранены: файл настроек не удалось прочитать, поэтому он не перезаписывается.";
 pub const PASSWORD_SAVE_FAILED: &str = "Пароль не сохранён в связке ключей:";
+pub const PASSWORD_DELETE_FAILED: &str = "Пароль не удалён из связки ключей:";
 
 pub const SCHEMAS: &str = "Схемы Protobuf";
 pub const NO_PROTO_DIRS: &str = "Папки не выбраны";

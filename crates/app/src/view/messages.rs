@@ -253,9 +253,29 @@ fn status_line(r: &Reading) -> Element<'_, Message> {
 /// One line with the low and high offsets of every partition, scrolled
 /// sideways when it is wider than the panel.
 fn bounds_line(r: &Reading) -> Element<'_, Message> {
+    let with_button = |line: &'static str, label: &'static str, on_press: Message| {
+        row![
+            text(line).size(SMALL_SIZE).style(text::secondary),
+            button(text(label).size(SMALL_SIZE))
+                .on_press(on_press)
+                .style(button::secondary)
+                .padding([0, 6]),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    };
     let content = match &r.bounds {
-        Load::Idle => return space().into(),
-        Load::Loading => text(strings::LOADING).size(SMALL_SIZE),
+        Load::Idle => {
+            return with_button(
+                strings::NOT_LOADED,
+                strings::REFRESH,
+                Message::RefreshBounds,
+            );
+        }
+        Load::Loading => {
+            return with_button(strings::LOADING, strings::CANCEL, Message::CancelBounds);
+        }
         Load::Failed(e) => text(e.as_str()).size(SMALL_SIZE).style(text::danger),
         Load::Ready(bounds) => {
             let list: Vec<String> = bounds

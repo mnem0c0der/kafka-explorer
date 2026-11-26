@@ -2,7 +2,11 @@
 
 use std::fmt;
 
-use kafka_explorer_core::{Cluster, GroupSummary, TopicSummary};
+use iced::Task;
+use kafka_explorer_core::{Cluster, Error, GroupSummary, Security, TopicSummary};
+
+use super::secrets::SecretOp;
+use crate::app::{App, Message};
 
 /// A list fetched from the cluster.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +63,8 @@ pub enum ListKind {
 #[derive(Debug)]
 pub struct ClusterState {
     pub connection: Connection,
+    /// Id of the latest connect attempt; results of any other are stale.
+    pub attempt: u64,
     pub expanded: bool,
     pub topics: Load<Vec<TopicSummary>>,
     pub groups: Load<Vec<GroupSummary>>,
@@ -73,6 +79,7 @@ impl ClusterState {
     pub fn new() -> ClusterState {
         ClusterState {
             connection: Connection::Disconnected,
+            attempt: 0,
             expanded: false,
             topics: Load::Idle,
             groups: Load::Idle,
@@ -104,6 +111,159 @@ impl ClusterState {
         self.groups = Load::Idle;
         self.topics_scroll = 0.0;
         self.groups_scroll = 0.0;
+    }
+}
+
+/// Connecting and the profile's lists; `App::update` dispatches to them.
+impl App {
+    /// Starts connecting `name` under a new attempt id. `password` is used as
+    /// given; otherwise a SASL profile's password is read from the store in
+    /// the background first (the profile shows as connecting meanwhile).
+    pub(crate) fn connect(&mut self, name: String, password: Option<String>) -> Task<Message> {
+        let Some(profile) = self.settings.profiles.iter().find(|p| p.name == name) else {
+            return Task::none();
+        };
+        let sasl = matches!(
+            profile.security,
+            Security::SaslPlaintext | Security::SaslSsl
+        );
+        if self.clusters.get(&name).is_none_or(|s| {
+            matches!(
+                s.connection,
+                Connection::Connecting | Connection::Connected(_)
+            )
+        }) {
+            return Task::none();
+        }
+        let attempt = self.next_run_id();
+        let Some(state) = self.clusters.get_mut(&name) else {
+            return Task::none();
+        };
+        state.connection = Connection::Connecting;
+        state.attempt = attempt;
+        self.cancel_pending(&name);
+        if sasl && password.is_none() {
+            let (task, handle) = self
+                .secret_task_as(
+                    attempt,
+                    SecretOp::Get {
+                        profile: name.clone(),
+                    },
+                )
+                .abortable();
+            self.pending.entry(name).or_default().push(handle);
+            return task;
+        }
+        self.start_connect(name, attempt, password)
+    }
+
+    /// Connects `name` (already `Connecting` under `attempt`) with `password`.
+    pub(crate) fn start_connect(
+        &mut self,
+        name: String,
+        attempt: u64,
+        password: Option<String>,
+    ) -> Task<Message> {
+        let Some(profile) = self.settings.profiles.iter().find(|p| p.name == name) else {
+            return Task::none();
+        };
+        let profile = profile.clone();
+        let reply = name.clone();
+        let (task, handle) = Task::perform(
+            async move { Cluster::connect(&profile, password.as_deref()).await },
+            move |r| Message::Connected(reply, attempt, r),
+        )
+        .abortable();
+        self.cancel_pending(&name);
+        self.pending.entry(name).or_default().push(handle);
+        task
+    }
+
+    pub(crate) fn connected(
+        &mut self,
+        name: String,
+        attempt: u64,
+        result: Result<Cluster, Error>,
+    ) -> Task<Message> {
+        let Some(state) = self.clusters.get_mut(&name) else {
+            return Task::none();
+        };
+        // A result of a cancelled or superseded attempt is stale.
+        if !matches!(state.connection, Connection::Connecting) || state.attempt != attempt {
+            return Task::none();
+        }
+        match result {
+            Ok(cluster) => {
+                state.connection = Connection::Connected(cluster);
+                state.expanded = true;
+                self.load_lists(name)
+            }
+            Err(e) => {
+                let auth = matches!(e, Error::Auth { .. });
+                state.connection = Connection::Failed(e.to_string());
+                if auth {
+                    // The stored password was refused: the next attempt asks.
+                    self.secret_task(SecretOp::Delete { profile: name })
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    /// (Re)loads the topic and group lists of a connected profile.
+    pub(crate) fn load_lists(&mut self, name: String) -> Task<Message> {
+        let Some(state) = self.clusters.get_mut(&name) else {
+            return Task::none();
+        };
+        let Connection::Connected(cluster) = &state.connection else {
+            return Task::none();
+        };
+        state.topics = Load::Loading;
+        state.groups = Load::Loading;
+        let (c, reply) = (cluster.clone(), name.clone());
+        let (topics, topics_handle) =
+            Task::perform(async move { c.topics(true).await }, move |r| {
+                Message::TopicsLoaded(reply, r)
+            })
+            .abortable();
+        let (c, reply) = (cluster.clone(), name.clone());
+        let (groups, groups_handle) = Task::perform(async move { c.groups().await }, move |r| {
+            Message::GroupsLoaded(reply, r)
+        })
+        .abortable();
+        self.cancel_pending(&name);
+        self.pending
+            .insert(name, vec![topics_handle, groups_handle]);
+        Task::batch([topics, groups])
+    }
+
+    pub(crate) fn cancel_pending(&mut self, name: &str) {
+        for handle in self.pending.remove(name).unwrap_or_default() {
+            handle.abort();
+        }
+    }
+
+    /// Stops loading the topic and group lists of `name`; both show as not
+    /// loaded, with the refresh button beside them. Late results are dropped:
+    /// a list takes a result only while it is loading.
+    pub(crate) fn cancel_lists(&mut self, name: &str) {
+        let Some(state) = self.clusters.get(name) else {
+            return;
+        };
+        if state.topics != Load::Loading && state.groups != Load::Loading {
+            return;
+        }
+        // While connected, the profile's running tasks are its list loads.
+        self.cancel_pending(name);
+        if let Some(state) = self.clusters.get_mut(name) {
+            if state.topics == Load::Loading {
+                state.topics = Load::Idle;
+            }
+            if state.groups == Load::Loading {
+                state.groups = Load::Idle;
+            }
+        }
     }
 }
 

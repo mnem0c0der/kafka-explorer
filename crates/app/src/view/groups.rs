@@ -23,9 +23,8 @@ const SCROLLBAR_W: f32 = 12.0;
 
 pub fn view<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
     let body: Element<'a, Message> = match &g.lag {
-        Load::Idle | Load::Loading => container(text(strings::LOADING).style(text::secondary))
-            .center(Length::Fill)
-            .into(),
+        Load::Idle => status(strings::NOT_LOADED, strings::REFRESH, Message::RefreshLag),
+        Load::Loading => status(strings::LOADING, strings::CANCEL, Message::CancelLag),
         Load::Failed(e) => container(
             column![
                 text(e.as_str()).style(text::danger),
@@ -55,6 +54,22 @@ pub fn view<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
         .padding(8)
         .height(Length::Fill)
         .into()
+}
+
+/// A centred status line with the button that acts on it.
+fn status<'a>(line: &'a str, label: &'a str, on_press: Message) -> Element<'a, Message> {
+    container(
+        column![
+            text(line).style(text::secondary),
+            button(text(label))
+                .on_press(on_press)
+                .style(button::secondary),
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center),
+    )
+    .center(Length::Fill)
+    .into()
 }
 
 /// The group's name, its state and member count, and the refresh button.
