@@ -156,12 +156,13 @@ impl Decoder {
 }
 
 fn decode_message(desc: &MessageDescriptor, data: &[u8]) -> Decoded {
-    let failed = || Decoded::Failed {
-        reason: format!("Не удалось декодировать как {}", desc.full_name()),
+    let failed = |cause: &dyn std::fmt::Display| Decoded::Failed {
+        reason: format!("Не удалось декодировать как {}: {cause}", desc.full_name()),
         raw: data.to_vec(),
     };
-    let Ok(message) = DynamicMessage::decode(desc.clone(), data) else {
-        return failed();
+    let message = match DynamicMessage::decode(desc.clone(), data) {
+        Ok(m) => m,
+        Err(e) => return failed(&e),
     };
     let options = SerializeOptions::new()
         .use_proto_field_name(true)
@@ -169,7 +170,7 @@ fn decode_message(desc: &MessageDescriptor, data: &[u8]) -> Decoded {
         .skip_default_fields(false);
     match message.serialize_with_options(serde_json::value::Serializer, &options) {
         Ok(value) => Decoded::Json(value),
-        Err(_) => failed(),
+        Err(e) => failed(&e),
     }
 }
 
@@ -285,6 +286,17 @@ mod tests {
         assert!(
             matches!(d.decode(Some(b"not protobuf")), Decoded::Failed { raw, .. } if raw == b"not protobuf")
         );
+        // The reason carries the decoder's cause after the type name.
+        match d.decode(Some(b"not protobuf")) {
+            Decoded::Failed { reason, .. } => {
+                let prefix = "Не удалось декодировать как shop.v1.Order: ";
+                assert!(
+                    reason.starts_with(prefix) && reason.len() > prefix.len(),
+                    "{reason}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
         assert_eq!(d.decode(None), Decoded::Null);
     }
     #[test]

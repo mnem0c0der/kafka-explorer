@@ -254,7 +254,13 @@ fn list_row<'a>(
         text(detail)
             .size(11)
             .wrapping(Wrapping::None)
-            .style(text::secondary),
+            // On the selection's blue, the grey is hard to read: use the
+            // button's own text colour there.
+            .style(if selected {
+                text::default
+            } else {
+                text::secondary
+            }),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -317,11 +323,7 @@ fn footer(app: &App) -> Element<'_, Message> {
         text(if app.schemas_loading {
             strings::SCHEMAS_LOADING.to_string()
         } else {
-            format!(
-                "{} {}",
-                strings::TYPES_FOUND,
-                app.schemas.message_types().len()
-            )
+            format!("{} {}", strings::TYPES_FOUND, app.schema_types)
         })
         .size(ROW_TEXT_SIZE)
         .style(text::secondary),

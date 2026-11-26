@@ -28,6 +28,8 @@ pub struct App {
     pub secrets: Arc<dyn SecretStore>,
     pub schemas: SchemaSet,
     pub schema_error: Option<String>,
+    /// Number of message types in `schemas`, counted once per load.
+    pub schema_types: usize,
     /// A schema load is running (off the UI thread).
     pub schemas_loading: bool,
     /// Id of the schema load whose result is awaited; any other id is stale.
@@ -244,6 +246,7 @@ impl App {
             secrets,
             schemas,
             schema_error: None,
+            schema_types: 0,
             schemas_loading: false,
             schema_request: 0,
             clusters,
@@ -676,6 +679,7 @@ impl App {
         match result {
             Ok((schemas, failures)) => {
                 self.decoder_options = decoder_options(&schemas);
+                self.schema_types = schemas.message_types().len();
                 self.schemas = schemas;
                 self.schema_error = schema_failures_text(&failures);
             }
@@ -1157,6 +1161,7 @@ mod tests {
         finish_schema_load(&mut a);
         assert!(!a.schemas_loading);
         assert_eq!(a.schemas.message_types().len(), 2);
+        assert_eq!(a.schema_types, 2);
     }
 
     #[test]
