@@ -379,7 +379,7 @@ impl Reader {
                     {
                         return Ok(ReadEvent::Error(e.into()));
                     }
-                    if self.scan.scanned % PROGRESS_EVERY == 0 {
+                    if self.scan.scanned.is_multiple_of(PROGRESS_EVERY) {
                         send(tx, self.scan.progress())?;
                         reported = self.scan.scanned;
                     }

@@ -61,10 +61,11 @@ fn parse_message(mut buf: &[u8], depth: usize) -> Option<Map<String, Value>> {
 
 /// A length-delimited payload: nested message, then text, then base64.
 fn bytes_value(bytes: &[u8], depth: usize) -> Value {
-    if depth < MAX_DEPTH && !bytes.is_empty() {
-        if let Some(map) = parse_message(bytes, depth + 1) {
-            return Value::Object(map);
-        }
+    if depth < MAX_DEPTH
+        && !bytes.is_empty()
+        && let Some(map) = parse_message(bytes, depth + 1)
+    {
+        return Value::Object(map);
     }
     match std::str::from_utf8(bytes) {
         Ok(s)

@@ -203,10 +203,10 @@ impl Profile {
             let password = password.ok_or_else(|| config_err(text::PROFILE_PASSWORD_MISSING))?;
             c.set("sasl.password", password);
         }
-        if self.security.uses_ssl() {
-            if let Some(ca) = &self.ca_file {
-                c.set("ssl.ca.location", ca.to_string_lossy());
-            }
+        if self.security.uses_ssl()
+            && let Some(ca) = &self.ca_file
+        {
+            c.set("ssl.ca.location", ca.to_string_lossy());
         }
         for (k, v) in &self.extra {
             c.set(k, v);
