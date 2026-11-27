@@ -9,14 +9,17 @@ use iced::{Alignment, Element, Length};
 
 use crate::app::{App, Message};
 use crate::state::{ClusterState, Connection, ListKind, Load, Selection};
-use crate::strings;
 use crate::virtual_list::{ROW_HEIGHT, visible_range};
+use crate::{strings, view};
 
 /// A list this short (in rows) is exactly as tall as its rows; a longer one
 /// takes a share of the column's free height and scrolls inside it.
 const SHORT_LIST_ROWS: usize = 8;
 /// Shares of the free height for the topic and the group list.
 const TOPICS_PORTION: u16 = 2;
+/// Room between a list's outline and its rows, so a selected row's colour
+/// does not run into the outline's rounded corners.
+const LIST_PADDING: f32 = 2.0;
 const GROUPS_PORTION: u16 = 1;
 const ROW_TEXT_SIZE: f32 = 13.0;
 
@@ -286,8 +289,10 @@ fn virtual_list<'a>(
     let content = column![space().height(above)]
         .extend(rows(range))
         .push(space().height(below));
+    // The outline and its padding come on top of the rows' height.
+    let outer_h = content_h + 2.0 * LIST_PADDING;
     let height = if total <= SHORT_LIST_ROWS {
-        Length::Fixed(content_h)
+        Length::Fixed(outer_h)
     } else {
         Length::FillPortion(portion)
     };
@@ -297,8 +302,10 @@ fn virtual_list<'a>(
             .height(Length::Fill)
             .on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y)),
     )
+    .padding(LIST_PADDING)
+    .style(view::list_outline)
     .height(height)
-    .max_height(content_h)
+    .max_height(outer_h)
     .into()
 }
 

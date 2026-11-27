@@ -14,6 +14,19 @@ use iced::{Element, Length, Theme, mouse};
 use crate::app::Message;
 use crate::state::layout::DIVIDER_GRIP;
 
+/// A thin, rounded outline in the theme's own border shade (the one Iced's
+/// bordered boxes use), without a fill: the list's rows keep their colours.
+pub fn list_outline(theme: &Theme) -> container::Style {
+    container::Style {
+        border: iced::Border {
+            color: theme.extended_palette().background.weak.color,
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 /// The line between the left column and the right side, with a grab area a
 /// few pixels wide around it: drag to resize the column, double click for
 /// its default width. The cursor shows the resize arrows over it.
