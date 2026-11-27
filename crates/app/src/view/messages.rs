@@ -12,6 +12,7 @@ use iced::{Alignment, Element, Length};
 use kafka_explorer_core::{PartitionBounds, Record};
 
 use crate::app::{App, Message};
+use crate::state::columns::{self, COLUMNS};
 use crate::state::reading::{DecoderOption, bounds_summary, partition_messages};
 use crate::state::{Load, Pane, ReadField, ReadStatus, Reading, StartChoice};
 use crate::virtual_list::{ROW_HEIGHT, visible_range};
@@ -25,12 +26,9 @@ const PREVIEW_CHARS: usize = 200;
 const KEY_CHARS: usize = 64;
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_SIZE: f32 = 12.0;
-const COL_PARTITION_W: f32 = 48.0;
-const COL_OFFSET_W: f32 = 84.0;
-const COL_TIME_W: f32 = 176.0;
-const COL_KEY_W: f32 = 150.0;
-const COL_SIZE_W: f32 = 72.0;
 const COL_SPACING: f32 = 8.0;
+/// Height of the message table's header; its separators take all of it.
+const HEADER_H: f32 = 26.0;
 /// Width the table's scrollbar takes beside the rows; the header leaves it free.
 const SCROLLBAR_W: f32 = 12.0;
 /// Rows of the partitions table shown at once; more scroll.
@@ -96,7 +94,7 @@ fn partition_choices(r: &Reading) -> Vec<Choice<Option<i32>>> {
 pub fn view<'a>(app: &'a App, r: &'a Reading) -> Element<'a, Message> {
     let panes = pane_grid(&app.panes, move |_pane, kind, _maximized| {
         pane_grid::Content::new(match kind {
-            Pane::Table => table(r),
+            Pane::Table => table(r, app.column_widths),
             Pane::Detail => view::detail::view(r),
         })
     })
@@ -456,7 +454,7 @@ fn number_cell<'a>(content: String, width: f32) -> Element<'a, Message> {
 }
 
 /// The table, or the read error with a retry button in its place.
-fn table(r: &Reading) -> Element<'_, Message> {
+fn table(r: &Reading, widths: [f32; COLUMNS]) -> Element<'_, Message> {
     if let ReadStatus::Failed(e) = &r.status {
         return container(
             column![
@@ -480,9 +478,11 @@ fn table(r: &Reading) -> Element<'_, Message> {
             .into()
     } else {
         // The height is known only at layout; rows are built for it there.
-        responsive(move |size| rows(r, size.height)).into()
+        responsive(move |size| rows(r, widths, size.height)).into()
     };
-    column![header_row(), body].height(Length::Fill).into()
+    column![header_row(widths), body]
+        .height(Length::Fill)
+        .into()
 }
 
 fn cell<'a>(content: String, width: impl Into<Length>) -> Element<'a, Message> {
@@ -492,22 +492,31 @@ fn cell<'a>(content: String, width: impl Into<Length>) -> Element<'a, Message> {
         .into()
 }
 
-fn header_row<'a>() -> Element<'a, Message> {
+/// The column titles with a separator in every gap; a separator is dragged
+/// to set the width of the column it borders (left of «Значение», the column
+/// before it; right of it, «Размер») and double-clicked to reset it.
+fn header_row<'a>(w: [f32; COLUMNS]) -> Element<'a, Message> {
     let title = |label: &str, width: Length| cell(label.to_string(), width);
     container(
         row![
-            title(strings::COL_PARTITION, Length::Fixed(COL_PARTITION_W)),
-            title(strings::COL_OFFSET, Length::Fixed(COL_OFFSET_W)),
-            title(strings::COL_TIME, Length::Fixed(COL_TIME_W)),
-            title(strings::COL_KEY, Length::Fixed(COL_KEY_W)),
+            title(strings::COL_PARTITION, w[columns::PARTITION].into()),
+            view::column_grip(columns::PARTITION),
+            title(strings::COL_OFFSET, w[columns::OFFSET].into()),
+            view::column_grip(columns::OFFSET),
+            title(strings::COL_TIME, w[columns::TIME].into()),
+            view::column_grip(columns::TIME),
+            title(strings::COL_KEY, w[columns::KEY].into()),
+            view::column_grip(columns::KEY),
             title(strings::COL_VALUE, Length::Fill),
-            title(strings::COL_SIZE, Length::Fixed(COL_SIZE_W)),
+            view::column_grip(columns::SIZE),
+            title(strings::COL_SIZE, w[columns::SIZE].into()),
         ]
-        .spacing(COL_SPACING),
+        .height(HEADER_H)
+        .align_y(Alignment::Center),
     )
     .padding(iced::Padding {
-        top: 4.0,
-        bottom: 4.0,
+        top: 0.0,
+        bottom: 0.0,
         left: 6.0,
         right: 6.0 + SCROLLBAR_W,
     })
@@ -518,7 +527,7 @@ fn header_row<'a>() -> Element<'a, Message> {
 
 /// The rows near the viewport of a table `height` tall; spacers above and
 /// below keep the content height exact. Only these rows are formatted.
-fn rows(r: &Reading, height: f32) -> Element<'_, Message> {
+fn rows(r: &Reading, widths: [f32; COLUMNS], height: f32) -> Element<'_, Message> {
     let total = r.window.len();
     let content_h = total as f32 * ROW_HEIGHT;
     // The scrollable clamps its offset the same way when the content shrinks.
@@ -528,7 +537,7 @@ fn rows(r: &Reading, height: f32) -> Element<'_, Message> {
     let below = (total - range.end) as f32 * ROW_HEIGHT;
     let visible = range.filter_map(|i| r.window.get(i)).map(|record| {
         let selected = r.selected == Some((record.partition, record.offset));
-        record_row(record, selected)
+        record_row(record, widths, selected)
     });
     let content = column![space().height(above)]
         .extend(visible)
@@ -541,36 +550,39 @@ fn rows(r: &Reading, height: f32) -> Element<'_, Message> {
         .into()
 }
 
-fn record_row(r: &Record, selected: bool) -> Element<'_, Message> {
+fn record_row(r: &Record, w: [f32; COLUMNS], selected: bool) -> Element<'_, Message> {
     let key = format::key_preview(r.key.as_deref(), KEY_CHARS);
+    // The same widths and gaps as the header, so the columns line up; the
+    // faint lines in the gaps run on from row to row.
     let content = row![
-        cell(r.partition.to_string(), COL_PARTITION_W),
-        cell(r.offset.to_string(), COL_OFFSET_W),
-        cell(format::timestamp(r.timestamp_ms), COL_TIME_W),
-        cell(key, COL_KEY_W),
+        cell(r.partition.to_string(), w[columns::PARTITION]),
+        view::column_line(),
+        cell(r.offset.to_string(), w[columns::OFFSET]),
+        view::column_line(),
+        cell(format::timestamp(r.timestamp_ms), w[columns::TIME]),
+        view::column_line(),
+        cell(key, w[columns::KEY]),
+        view::column_line(),
         cell(format::preview(&r.value, PREVIEW_CHARS), Length::Fill),
-        cell(size_text(r.value_size), COL_SIZE_W),
+        view::column_line(),
+        cell(size_text(r.value_size), w[columns::SIZE]),
     ]
-    .spacing(COL_SPACING)
+    .height(Length::Fill)
     .align_y(Alignment::Center);
-    // A button lays its content out at its top: the container centres the
-    // row's line in the row's height.
-    button(
-        container(content)
-            .height(Length::Fill)
-            .align_y(Alignment::Center),
-    )
-    .on_press(Message::SelectRecord(r.partition, r.offset))
-    .style(if selected {
-        button::primary
-    } else {
-        button::text
-    })
-    .width(Length::Fill)
-    .height(ROW_HEIGHT)
-    .padding([0, 6])
-    .clip(true)
-    .into()
+    // The row takes the button's whole height, so its lines meet the next
+    // row's; the cells are centred in it.
+    button(content)
+        .on_press(Message::SelectRecord(r.partition, r.offset))
+        .style(if selected {
+            button::primary
+        } else {
+            button::text
+        })
+        .width(Length::Fill)
+        .height(ROW_HEIGHT)
+        .padding([0, 6])
+        .clip(true)
+        .into()
 }
 
 /// A byte count in Б, КиБ or МиБ.

@@ -101,6 +101,10 @@ pub struct Settings {
     /// Width of the app's left column as the user last dragged it; `None` until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
+    /// Widths of the message table's columns as the user last dragged them,
+    /// left to right without «Значение»; `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_widths: Option<Vec<f32>>,
 }
 
 fn config_err(detail: impl Into<String>) -> Error {
@@ -249,6 +253,7 @@ mod tests {
             proto_dirs: vec!["/tmp/proto".into()],
             profiles: vec![prof],
             sidebar_width: Some(312.0),
+            column_widths: Some(vec![48.0, 84.0, 200.0, 150.0, 72.0]),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p).unwrap(), s);

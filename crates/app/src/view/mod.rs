@@ -12,6 +12,7 @@ use iced::widget::{button, container, mouse_area, rule, text, text_editor};
 use iced::{Element, Length, Theme, mouse};
 
 use crate::app::Message;
+use crate::state::columns::COLUMN_GAP;
 use crate::state::layout::DIVIDER_GRIP;
 
 /// A thin, rounded outline in the theme's own border shade (the one Iced's
@@ -55,6 +56,29 @@ pub fn sidebar_divider<'a>() -> Element<'a, Message> {
     .on_double_click(Message::SidebarReset)
     .interaction(mouse::Interaction::ResizingHorizontally)
     .into()
+}
+
+/// The separator in the message table's header that sets `column`'s width:
+/// a line in the gap between two titles, grabbed anywhere in the gap.
+pub fn column_grip<'a>(column: usize) -> Element<'a, Message> {
+    mouse_area(
+        container(rule::vertical(1))
+            .center_x(COLUMN_GAP)
+            .height(Length::Fill),
+    )
+    .on_press(Message::ColumnDragStart(column))
+    .on_double_click(Message::ColumnReset(column))
+    .interaction(mouse::Interaction::ResizingHorizontally)
+    .into()
+}
+
+/// The faint line between two cells of a table row, under the header's
+/// separator.
+pub fn column_line<'a>() -> Element<'a, Message> {
+    container(rule::vertical(1).style(rule::weak))
+        .center_x(COLUMN_GAP)
+        .height(Length::Fill)
+        .into()
 }
 
 /// A full-width strip with an error message, shown above the window content.

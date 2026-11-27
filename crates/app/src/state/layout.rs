@@ -74,16 +74,20 @@ fn drag_event(event: Event, _status: event::Status, _window: window::Id) -> Opti
 }
 
 impl App {
-    /// Window size changes always; cursor moves only while the divider is held.
+    /// Window size changes always; cursor moves only while the divider or a
+    /// column separator is held.
     pub fn subscription(&self) -> Subscription<Message> {
         let resize = window::resize_events()
             .map(|(_id, size)| Message::WindowResized(size.width, size.height));
         let follow = self.follow_subscription();
+        let mut all = vec![resize, follow];
         if self.sidebar_drag {
-            Subscription::batch([resize, follow, event::listen_with(drag_event)])
-        } else {
-            Subscription::batch([resize, follow])
+            all.push(event::listen_with(drag_event));
         }
+        if self.column_drag.is_some() {
+            all.push(event::listen_with(crate::state::columns::drag_event));
+        }
+        Subscription::batch(all)
     }
 
     /// A connected profile is open in the left column: its topic and group

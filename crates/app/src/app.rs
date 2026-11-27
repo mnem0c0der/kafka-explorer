@@ -80,6 +80,10 @@ pub struct App {
     pub(crate) sidebar_width: f32,
     /// The divider between the left column and the right side is held.
     pub(crate) sidebar_drag: bool,
+    /// Widths of the message table's columns (see `state::columns`).
+    pub(crate) column_widths: [f32; crate::state::columns::COLUMNS],
+    /// A separator in the table's header is held.
+    pub(crate) column_drag: Option<crate::state::columns::ColumnDrag>,
     /// The window's current width, which limits how wide the column may get.
     pub(crate) window_width: f32,
     /// The window's current height: an upper bound for the left column's
@@ -188,6 +192,14 @@ pub enum Message {
     SidebarDragEnd,
     /// Double click on the divider: the left column's default width again.
     SidebarReset,
+    /// The separator that sets this table column's width was pressed.
+    ColumnDragStart(usize),
+    /// The cursor moved to this x (window coordinates) with a separator held.
+    ColumnDragged(f32),
+    /// The separator was let go.
+    ColumnDragEnd,
+    /// Double click on a separator: that column's default width again.
+    ColumnReset(usize),
     /// The window's new width and height.
     WindowResized(f32, f32),
 }
@@ -290,6 +302,10 @@ impl fmt::Debug for Message {
             Message::SidebarDragged(x) => f.debug_tuple("SidebarDragged").field(x).finish(),
             Message::SidebarDragEnd => f.write_str("SidebarDragEnd"),
             Message::SidebarReset => f.write_str("SidebarReset"),
+            Message::ColumnDragStart(c) => f.debug_tuple("ColumnDragStart").field(c).finish(),
+            Message::ColumnDragged(x) => f.debug_tuple("ColumnDragged").field(x).finish(),
+            Message::ColumnDragEnd => f.write_str("ColumnDragEnd"),
+            Message::ColumnReset(c) => f.debug_tuple("ColumnReset").field(c).finish(),
             Message::WindowResized(w, h) => {
                 f.debug_tuple("WindowResized").field(w).field(h).finish()
             }
@@ -303,7 +319,7 @@ impl fmt::Debug for Message {
 
 impl Message {
     /// Results of background work, as opposed to something the user did.
-    fn is_background(&self) -> bool {
+    pub(crate) fn is_background(&self) -> bool {
         matches!(
             self,
             Message::Connected(..)
@@ -325,6 +341,8 @@ impl Message {
                 | Message::SecretDone(..)
                 | Message::SidebarDragged(_)
                 | Message::SidebarDragEnd
+                | Message::ColumnDragged(_)
+                | Message::ColumnDragEnd
                 | Message::WindowResized(..)
         )
     }
@@ -346,6 +364,7 @@ impl App {
         let schemas = SchemaSet::empty();
         let decoder_options = decoder_options(&schemas);
         let sidebar_width = crate::state::layout::initial_sidebar_width(&settings);
+        let column_widths = crate::state::columns::initial_column_widths(&settings);
         App {
             settings,
             settings_path,
@@ -378,6 +397,8 @@ impl App {
             detail_mode: DetailMode::Tree,
             sidebar_width,
             sidebar_drag: false,
+            column_widths,
+            column_drag: None,
             window_width: crate::state::layout::INITIAL_WINDOW_WIDTH,
             window_height: crate::state::layout::INITIAL_WINDOW_HEIGHT,
         }
@@ -661,6 +682,22 @@ impl App {
             }
             Message::SidebarReset => {
                 self.sidebar_reset();
+                Task::none()
+            }
+            Message::ColumnDragStart(column) => {
+                self.column_drag_start(column);
+                Task::none()
+            }
+            Message::ColumnDragged(x) => {
+                self.column_dragged(x);
+                Task::none()
+            }
+            Message::ColumnDragEnd => {
+                self.column_drag_end();
+                Task::none()
+            }
+            Message::ColumnReset(column) => {
+                self.column_reset(column);
                 Task::none()
             }
             Message::WindowResized(width, height) => {

@@ -1,5 +1,6 @@
 //! Application state types (no drawing code).
 
+pub mod columns;
 pub mod detail;
 pub mod groups;
 pub mod layout;
