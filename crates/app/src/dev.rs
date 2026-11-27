@@ -45,6 +45,8 @@ fn parse_theme(name: &str) -> Option<iced::Theme> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Wait(u64),
+    /// Drags the divider so the left column is this wide, as a user would.
+    SidebarWidth(f32),
     Connect(String),
     Toggle(String),
     NewProfile,
@@ -124,6 +126,11 @@ fn parse_step(step: &str) -> Option<Step> {
         "cancel-bounds" if arg.is_empty() => Some(Step::CancelBounds),
         "cancel-lag" if arg.is_empty() => Some(Step::CancelLag),
         "toggle-bounds" if arg.is_empty() => Some(Step::ToggleBounds),
+        "sidebar" => arg
+            .parse()
+            .ok()
+            .filter(|w: &f32| w.is_finite())
+            .map(Step::SidebarWidth),
         "read" if arg.is_empty() => Some(Step::Read),
         "more" if arg.is_empty() => Some(Step::More),
         "stop" if arg.is_empty() => Some(Step::Stop),
@@ -221,6 +228,11 @@ fn step_task(step: Step) -> Task<Message> {
         Step::CancelBounds => Task::done(Message::CancelBounds),
         Step::CancelLag => Task::done(Message::CancelLag),
         Step::ToggleBounds => Task::done(Message::ToggleBounds),
+        Step::SidebarWidth(width) => Task::done(Message::SidebarDragStart)
+            .chain(Task::done(Message::SidebarDragged(
+                width + crate::state::layout::DIVIDER_GRIP / 2.0,
+            )))
+            .chain(Task::done(Message::SidebarDragEnd)),
         Step::Read => Task::done(Message::ReadStart),
         Step::More => Task::done(Message::ReadMore),
         Step::Stop => Task::done(Message::ReadStop),
@@ -357,6 +369,14 @@ mod tests {
         assert_eq!(
             parse("toggle-bounds;toggle-bounds:x"),
             vec![Ok(Step::ToggleBounds), Err("toggle-bounds:x".into())]
+        );
+        assert_eq!(
+            parse("sidebar:420;sidebar:wide;sidebar:NaN"),
+            vec![
+                Ok(Step::SidebarWidth(420.0)),
+                Err("sidebar:wide".into()),
+                Err("sidebar:NaN".into())
+            ]
         );
     }
 

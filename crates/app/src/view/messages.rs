@@ -15,7 +15,7 @@ use crate::app::{App, Message};
 use crate::state::reading::{DecoderOption, bounds_summary, partition_messages};
 use crate::state::{Load, Pane, ReadField, ReadStatus, Reading, StartChoice};
 use crate::virtual_list::{ROW_HEIGHT, visible_range};
-use crate::{format, strings, view};
+use crate::{format, state, strings, view};
 
 /// The message table's scrollable, snapped to the top when a new read starts.
 pub const TABLE_ID: &str = "messages-table";
@@ -105,7 +105,7 @@ pub fn view<'a>(app: &'a App, r: &'a Reading) -> Element<'a, Message> {
     .on_resize(8, Message::PaneResized);
     column![
         header(app, r),
-        controls(r),
+        controls(r, app.right_width()),
         status_line(r),
         partitions_block(r),
         panes
@@ -152,31 +152,40 @@ fn field<'a>(
 }
 
 /// Start position, partition, filter, follow and the read buttons.
-fn controls(r: &Reading) -> Element<'_, Message> {
+/// The reading controls in one line while the filter field keeps room;
+/// on a narrow right side the other controls wrap and the filter takes a
+/// line of its own below them.
+fn controls(r: &Reading, right_width: f32) -> Element<'_, Message> {
     let starts = start_choices();
     let start_now = starts.iter().find(|c| c.value == r.start).cloned();
     let start = pick_list(starts, start_now, |c: Choice<StartChoice>| {
         Message::ReadField(ReadField::Start(c.value))
     })
     .text_size(TEXT_SIZE);
+    let start_field_width = match r.start {
+        StartChoice::Beginning => 0.0,
+        StartChoice::LastN => 80.0,
+        StartChoice::Offset => 110.0,
+        StartChoice::Timestamp => 190.0,
+    };
     let start_field = match r.start {
         StartChoice::Beginning => None,
         StartChoice::LastN => Some(field(
             strings::LAST_N_HINT,
             &r.last_n,
-            80.0,
+            start_field_width,
             ReadField::LastN,
         )),
         StartChoice::Offset => Some(field(
             strings::OFFSET_HINT,
             &r.offset,
-            110.0,
+            start_field_width,
             ReadField::Offset,
         )),
         StartChoice::Timestamp => Some(field(
             strings::TIMESTAMP_HINT,
             &r.timestamp,
-            190.0,
+            start_field_width,
             ReadField::Timestamp,
         )),
     };
@@ -196,26 +205,36 @@ fn controls(r: &Reading) -> Element<'_, Message> {
         .on_toggle(|on| Message::ReadField(ReadField::Follow(on)))
         .text_size(TEXT_SIZE);
     let small = |label: &'static str| button(text(label).size(TEXT_SIZE));
-    row![start]
+    let buttons: [Element<'_, Message>; 4] = [
+        follow.into(),
+        small(strings::READ).on_press(Message::ReadStart).into(),
+        small(strings::MORE)
+            .style(button::secondary)
+            .on_press_maybe(r.can_more().then_some(Message::ReadMore))
+            .into(),
+        small(strings::STOP)
+            .style(view::neutral_when_disabled(button::danger))
+            .on_press_maybe(r.is_reading().then_some(Message::ReadStop))
+            .into(),
+    ];
+    let spacing = if start_field.is_some() { 8.0 } else { 0.0 };
+    let head = row![start]
         .extend(start_field)
         .push(text(strings::PARTITION).size(TEXT_SIZE))
         .push(partition)
-        .push(filter)
-        .push(follow)
-        .push(small(strings::READ).on_press(Message::ReadStart))
-        .push(
-            small(strings::MORE)
-                .style(button::secondary)
-                .on_press_maybe(r.can_more().then_some(Message::ReadMore)),
-        )
-        .push(
-            small(strings::STOP)
-                .style(view::neutral_when_disabled(button::danger))
-                .on_press_maybe(r.is_reading().then_some(Message::ReadStop)),
-        )
         .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+    if state::layout::filter_fits_in_line(right_width, start_field_width + spacing) {
+        head.push(filter)
+            .extend(buttons)
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        column![head.extend(buttons).wrap().vertical_spacing(6), filter]
+            .spacing(6)
+            .into()
+    }
 }
 
 fn status_label(status: &ReadStatus) -> &'static str {

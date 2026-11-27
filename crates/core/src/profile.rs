@@ -98,6 +98,9 @@ pub struct Settings {
     pub proto_dirs: Vec<PathBuf>,
     #[serde(default)]
     pub profiles: Vec<Profile>,
+    /// Width of the app's left column as the user last dragged it; `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<f32>,
 }
 
 fn config_err(detail: impl Into<String>) -> Error {
@@ -245,6 +248,7 @@ mod tests {
         let s = Settings {
             proto_dirs: vec!["/tmp/proto".into()],
             profiles: vec![prof],
+            sidebar_width: Some(312.0),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p).unwrap(), s);

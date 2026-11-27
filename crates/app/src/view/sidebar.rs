@@ -12,7 +12,6 @@ use crate::state::{ClusterState, Connection, ListKind, Load, Selection};
 use crate::strings;
 use crate::virtual_list::{ROW_HEIGHT, visible_range};
 
-pub const WIDTH: f32 = 260.0;
 /// Tallest a topic or group list gets before it scrolls on its own.
 const MAX_LIST_HEIGHT: f32 = 320.0;
 const ROW_TEXT_SIZE: f32 = 13.0;
@@ -38,7 +37,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         rule::horizontal(1),
         footer(app),
     ])
-    .width(WIDTH)
+    .width(app.sidebar_width)
     .height(Length::Fill)
     .into()
 }

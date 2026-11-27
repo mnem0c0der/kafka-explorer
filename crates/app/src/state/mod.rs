@@ -2,6 +2,7 @@
 
 pub mod detail;
 pub mod groups;
+pub mod layout;
 pub mod pager;
 pub mod profile_form;
 pub mod reading;

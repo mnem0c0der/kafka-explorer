@@ -8,10 +8,26 @@ pub mod profile_form;
 pub mod sidebar;
 pub mod tree;
 
-use iced::widget::{button, container, text};
-use iced::{Element, Length, Theme};
+use iced::widget::{button, container, mouse_area, rule, text};
+use iced::{Element, Length, Theme, mouse};
 
 use crate::app::Message;
+use crate::state::layout::DIVIDER_GRIP;
+
+/// The line between the left column and the right side, with a grab area a
+/// few pixels wide around it: drag to resize the column, double click for
+/// its default width. The cursor shows the resize arrows over it.
+pub fn sidebar_divider<'a>() -> Element<'a, Message> {
+    mouse_area(
+        container(rule::vertical(1))
+            .center_x(DIVIDER_GRIP)
+            .height(Length::Fill),
+    )
+    .on_press(Message::SidebarDragStart)
+    .on_double_click(Message::SidebarReset)
+    .interaction(mouse::Interaction::ResizingHorizontally)
+    .into()
+}
 
 /// A full-width strip with an error message, shown above the window content.
 pub fn error_bar(message: &str) -> Element<'_, Message> {

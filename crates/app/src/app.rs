@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::task::Handle;
-use iced::widget::{column, combo_box, container, pane_grid, row, rule, text, text_editor};
+use iced::widget::{column, combo_box, container, pane_grid, row, text, text_editor};
 use iced::{Element, Length, Task};
 use kafka_explorer_core::{
     Cluster, DecoderChoice, Error, GroupSummary, PartitionBounds, PartitionLag, ReadEvent,
@@ -76,6 +76,12 @@ pub struct App {
     pub(crate) panes: pane_grid::State<Pane>,
     /// Tree or text for JSON values: the last choice, kept while the app runs.
     pub(crate) detail_mode: DetailMode,
+    /// Width of the left column; the user drags it (see `state::layout`).
+    pub(crate) sidebar_width: f32,
+    /// The divider between the left column and the right side is held.
+    pub(crate) sidebar_drag: bool,
+    /// The window's current width, which limits how wide the column may get.
+    pub(crate) window_width: f32,
 }
 
 /// `Debug` is written by hand so the typed password is never printed.
@@ -167,6 +173,16 @@ pub enum Message {
     LagScrolled(f32),
     /// The split between the table and the detail view was dragged.
     PaneResized(pane_grid::ResizeEvent),
+    /// The divider between the left column and the right side was pressed.
+    SidebarDragStart,
+    /// The cursor moved to this x (window coordinates) with the divider held.
+    SidebarDragged(f32),
+    /// The divider was let go.
+    SidebarDragEnd,
+    /// Double click on the divider: the left column's default width again.
+    SidebarReset,
+    /// The window's new width.
+    WindowResized(f32),
 }
 
 impl fmt::Debug for Message {
@@ -261,6 +277,11 @@ impl fmt::Debug for Message {
                 f.debug_tuple("TableScrolled").field(y).field(h).finish()
             }
             Message::PaneResized(e) => f.debug_tuple("PaneResized").field(e).finish(),
+            Message::SidebarDragStart => f.write_str("SidebarDragStart"),
+            Message::SidebarDragged(x) => f.debug_tuple("SidebarDragged").field(x).finish(),
+            Message::SidebarDragEnd => f.write_str("SidebarDragEnd"),
+            Message::SidebarReset => f.write_str("SidebarReset"),
+            Message::WindowResized(w) => f.debug_tuple("WindowResized").field(w).finish(),
             Message::LagLoaded(id, r) => f.debug_tuple("LagLoaded").field(id).field(r).finish(),
             Message::RefreshLag => f.write_str("RefreshLag"),
             Message::CancelLag => f.write_str("CancelLag"),
@@ -289,6 +310,9 @@ impl Message {
                 | Message::LagLoaded(..)
                 | Message::LagScrolled(_)
                 | Message::SecretDone(..)
+                | Message::SidebarDragged(_)
+                | Message::SidebarDragEnd
+                | Message::WindowResized(_)
         )
     }
 }
@@ -308,6 +332,7 @@ impl App {
             .collect();
         let schemas = SchemaSet::empty();
         let decoder_options = decoder_options(&schemas);
+        let sidebar_width = crate::state::layout::initial_sidebar_width(&settings);
         App {
             settings,
             settings_path,
@@ -338,6 +363,9 @@ impl App {
             decoder_options,
             panes: crate::state::reading::panes(),
             detail_mode: DetailMode::Tree,
+            sidebar_width,
+            sidebar_drag: false,
+            window_width: crate::state::layout::INITIAL_WINDOW_WIDTH,
         }
     }
 
@@ -605,6 +633,26 @@ impl App {
                 self.panes.resize(split, ratio);
                 Task::none()
             }
+            Message::SidebarDragStart => {
+                self.sidebar_drag_start();
+                Task::none()
+            }
+            Message::SidebarDragged(x) => {
+                self.sidebar_dragged(x);
+                Task::none()
+            }
+            Message::SidebarDragEnd => {
+                self.sidebar_drag_end();
+                Task::none()
+            }
+            Message::SidebarReset => {
+                self.sidebar_reset();
+                Task::none()
+            }
+            Message::WindowResized(width) => {
+                self.window_resized(width);
+                Task::none()
+            }
             Message::LagLoaded(id, result) => {
                 self.lag_loaded(id, result);
                 Task::none()
@@ -632,7 +680,7 @@ impl App {
         };
         let main = row![
             view::sidebar::view(self),
-            rule::vertical(1),
+            view::sidebar_divider(),
             container(right).width(Length::Fill),
         ]
         .height(Length::Fill);
@@ -876,8 +924,8 @@ pub mod test_support {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         Settings {
-            proto_dirs: vec![],
             profiles,
+            ..Settings::default()
         }
         .save(&path)
         .unwrap();
