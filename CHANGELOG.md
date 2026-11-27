@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to Kafka Explorer are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [1.0.0] - 2026-11-27
+
+The first public release.
+
+### Connections
+
+- Connection profiles with PLAINTEXT, SSL, SASL_PLAINTEXT and SASL_SSL;
+  SASL PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512; a custom CA file; extra
+  librdkafka properties.
+- Passwords are kept in the OS keychain and never written to the settings file.
+- Several clusters can be connected at the same time.
+- "Test connection" checks a profile before you save it.
+
+### Topics and messages
+
+- Topic list with search and an internal-topics toggle; consumer group list.
+- Partition table: first and last offset and message count for each partition.
+- Read from the beginning, the last N messages per partition, a given offset
+  or a point in time; one partition or all of them; paged reading.
+- Follow mode: new messages appear as they arrive, like `tail -f`.
+- Case-insensitive filter on key and value text.
+- Message table with resizable columns; widths are remembered.
+- Message details: value, key and headers. JSON and decoded Protobuf as a
+  collapsible field tree or as syntax-highlighted text; long values are paged,
+  never cut. "Copy all" puts the whole text on the clipboard.
+
+### Protobuf
+
+- Decoding with your own `.proto` files: add one or more folders, pick the
+  message type per topic, and the choice is remembered.
+- "Protobuf (no schema)" decodes any message by field numbers.
+
+### Consumer groups
+
+- State, member count, per-partition and total lag.
+
+### Safety and footprint
+
+- Strictly read-only: no consumer group is joined, no offsets are committed,
+  nothing is produced or changed on the cluster.
+- At most 5,000 messages or 64 MiB are held in memory, so memory stays flat
+  however much you read.
+- Every long operation can be cancelled.
+
+### Platforms
+
+- Prebuilt binaries for macOS (Apple Silicon), Linux (x86_64) and Windows
+  (x86_64). Light and dark appearance follow the system.
+
+[1.0.0]: https://github.com/mnem0c0der/kafka-explorer/releases/tag/v1.0.0

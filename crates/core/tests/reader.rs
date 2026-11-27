@@ -85,7 +85,7 @@ async fn empty_topic_finishes_immediately() {
 async fn null_key_and_tombstone_are_records() {
     let t = unique("null");
     create_topic(&t, 1).await;
-    let ts = now_ms() - 1000; // свежее время: старые метки попадают под срок хранения
+    let ts = now_ms() - 1000; // fresh time: old timestamps fall under the retention period
     produce(&t, 0, None, None, None);
     produce(&t, 0, Some(b"k"), Some(b"v"), Some(ts));
     flush();
@@ -303,7 +303,7 @@ async fn follow_delivers_new_messages_after_catch_up() {
 
 #[tokio::test]
 async fn protobuf_topic_is_decoded_and_filterable() {
-    // 3 сообщения shop.v1.Order с customer = user-1..3
+    // 3 shop.v1.Order messages with customer = user-1..3
     let t = unique("pb");
     seed_orders(&t).await;
     let s = SchemaSet::load(&[fixtures().join("proto")]).unwrap();
@@ -326,7 +326,7 @@ async fn protobuf_topic_is_decoded_and_filterable() {
     );
 }
 
-// Исправления задачи 8.
+// Task 8 fixes.
 
 #[tokio::test]
 async fn transaction_marker_at_end_still_finishes() {
@@ -348,10 +348,10 @@ async fn transaction_marker_at_end_still_finishes() {
 
 #[tokio::test]
 async fn page_end_reports_real_next_of_finished_partition() {
-    // Партиция 0 кончается маркером транзакции и дочитывается по EOF:
-    // её `next` — смещение после последней записи, а не верхняя граница.
-    // Партиция 1 занимает несколько выборок по 1 МБ, так что EOF партиции 0
-    // приходит раньше, чем заполнится первая страница.
+    // Partition 0 ends with a transaction marker and is fully read at EOF:
+    // its `next` is the offset after the last record, not the upper bound.
+    // Partition 1 spans several 1 MB fetches, so the EOF of partition 0
+    // arrives before the first page fills up.
     let t = unique("txnpage");
     create_topic(&t, 2).await;
     produce_transactional(&t, 0, &[b"a", b"b", b"c"]);
@@ -367,7 +367,7 @@ async fn page_end_reports_real_next_of_finished_partition() {
     loop {
         let ev = collect(c.read(req.clone(), Decoder::Auto)).await;
         for r in records(&ev) {
-            assert!(seen.insert((r.partition, r.offset)), "повтор {r:?}");
+            assert!(seen.insert((r.partition, r.offset)), "duplicate {r:?}");
         }
         match ev.last().unwrap() {
             ReadEvent::PageEnd { next, .. } => {
@@ -390,8 +390,8 @@ async fn page_end_reports_real_next_of_finished_partition() {
 
 #[tokio::test]
 async fn position_below_log_start_continues_from_new_start() {
-    // Пока читатель стоит на заполненном канале, начало журнала уходит вперёд:
-    // чтение продолжается с нового начала, а не прыгает в конец.
+    // While the reader sits on a full channel, the log start moves forward:
+    // reading continues from the new start rather than jumping to the end.
     let t = unique("trunc");
     create_topic(&t, 1).await;
     let value = vec![b'x'; 10 * 1024];
@@ -408,7 +408,7 @@ async fn position_below_log_start_continues_from_new_start() {
     let ev = collect(s).await;
     let offs = offsets(&ev);
     assert!(offs.windows(2).all(|w| w[0] < w[1]));
-    assert!(offs.contains(&2500), "нет записи 2500");
+    assert!(offs.contains(&2500), "no record 2500");
     assert_eq!(offs.last(), Some(&2999));
     assert!(
         matches!(ev.last(), Some(ReadEvent::Finished { .. })),
@@ -523,15 +523,15 @@ async fn positions_outside_request_are_ignored() {
     );
 }
 
-// Финальное исправление 1: ошибка одного брокера не обрывает чтение.
+// Final fix 1: an error of one broker does not break the read.
 
-/// Кластер, в списке адресов которого первым стоит мёртвый адрес.
+/// A cluster whose address list starts with a dead address.
 async fn cluster_with_dead_bootstrap() -> kafka_explorer_core::Cluster {
     let mut p = profile();
     p.bootstrap_servers = format!("127.0.0.1:1,{}", bootstrap());
     kafka_explorer_core::Cluster::connect(&p, None)
         .await
-        .expect("подключение через живой адрес")
+        .expect("connection through the live address")
 }
 
 #[tokio::test]
@@ -551,9 +551,9 @@ async fn dead_bootstrap_entry_does_not_end_reads() {
                 scanned: 30,
                 matched: 30
             }),
-            "чтение {round}"
+            "read {round}"
         );
-        assert_eq!(records(&ev).len(), 30, "чтение {round}");
+        assert_eq!(records(&ev).len(), 30, "read {round}");
     }
 }
 
@@ -568,13 +568,13 @@ async fn dead_bootstrap_entry_does_not_end_follow() {
     let mut s = c.read(req, Decoder::Auto);
     assert!(matches!(next_data(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 99));
     assert_eq!(next_data(&mut s).await, Some(ReadEvent::CaughtUp));
-    // Дать мёртвому адресу время сообщить об ошибке соединения.
+    // Give the dead address time to report a connection error.
     tokio::time::sleep(Duration::from_secs(2)).await;
     produce(&t, 0, None, Some(b"fresh"), None);
     flush();
     assert!(
         matches!(next_data(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 100),
-        "свежее сообщение после CaughtUp"
+        "fresh message after CaughtUp"
     );
 }
 

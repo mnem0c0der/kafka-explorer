@@ -238,7 +238,7 @@ fn section(title: &str, count: Option<usize>) -> Element<'_, Message> {
 
 /// The list when it is loaded and not empty; otherwise a status line. While
 /// loading, `cancel` is on the button beside the indicator; after a cancel the
-/// list is "not loaded" and «Обновить» above it loads it again.
+/// list is "not loaded" and "Refresh" above it loads it again.
 fn list_or_status<'a, T>(
     load: &'a Load<Vec<T>>,
     cancel: Message,

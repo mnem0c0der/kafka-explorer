@@ -159,13 +159,13 @@ pub enum Message {
     DetailTab(DetailTab),
     /// Selection, scrolling or copying in the read-only detail text.
     DetailAction(text_editor::Action),
-    /// «Копировать целиком»: the whole text of the detail tab to the clipboard.
+    /// "Copy all": the whole text of the detail tab to the clipboard.
     CopyDetail,
     /// Tree or text for a JSON value.
     DetailMode(DetailMode),
     /// Opens or closes an object or array of the tree.
     TreeToggle(NodeId),
-    /// The next children in place of the tree's «More» row with this id.
+    /// The next children in place of the tree's "More" row with this id.
     TreeShowMore(NodeId),
     TreeExpandAll,
     TreeCollapseAll,
@@ -1934,7 +1934,7 @@ mod tests {
         let _ = a.update(Message::CancelBounds);
         let _ = a.update(Message::BoundsLoaded(id, Ok(vec![])));
         assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Idle);
-        // «Обновить» next to "not loaded" loads them again.
+        // "Refresh" next to "not loaded" loads them again.
         let _ = a.update(Message::RefreshBounds);
         assert_eq!(a.reading.as_ref().unwrap().bounds, Load::Loading);
 
@@ -2225,10 +2225,10 @@ mod tests {
     }
 
     /// A value built like `demo-huge`'s first record: 15 000 small objects
-    /// with Cyrillic strings, about 620 KiB of JSON.
+    /// with non-ASCII strings, about 620 KiB of JSON.
     fn many_rows() -> serde_json::Value {
         let rows: Vec<_> = (0..15_000)
-            .map(|n| serde_json::json!({"n": n, "text": format!("строка {n}")}))
+            .map(|n| serde_json::json!({"n": n, "text": format!("ünïcödé {n}")}))
             .collect();
         serde_json::json!({"id": 1, "rows": rows})
     }
@@ -2302,8 +2302,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let without = tags(&a);
-        a.notice = Some("ошибка".into());
-        a.schema_error = Some("ещё ошибка".into());
+        a.notice = Some("error".into());
+        a.schema_error = Some("another error".into());
         let with = tags(&a);
         assert_eq!(without.len(), 2);
         assert_eq!(without, with);

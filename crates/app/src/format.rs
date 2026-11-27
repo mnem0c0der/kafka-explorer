@@ -395,7 +395,7 @@ mod tests {
     }
     #[test]
     fn preview_never_splits_characters_and_collapses_whitespace() {
-        assert_eq!(preview(&Decoded::Text("приветмир".into()), 6), "привет…");
+        assert_eq!(preview(&Decoded::Text("café-world".into()), 6), "café-w…");
         assert_eq!(
             preview(&Decoded::Text("a \t\r\n\n b\u{0}c".into()), 20),
             "a b c"
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn json_writer_matches_serde_pretty() {
         let v: serde_json::Value = serde_json::from_str(
-            r#"{"z": [], "a": {}, "s": "кв\"\n\u0001", "n": [1, -2.5, 1e300, true, null,
+            r#"{"z": [], "a": {}, "s": "é\"\n\u0001", "n": [1, -2.5, 1e300, true, null,
                {"x": [[], [{}], {"y": [1]}]}], "e": {"k": {"k": "v"}}}"#,
         )
         .unwrap();
@@ -481,7 +481,7 @@ mod tests {
     fn key_preview_is_bounded() {
         assert_eq!(key_preview(None, 10), "null");
         assert_eq!(key_preview(Some(b"user-1"), 10), "user-1");
-        assert_eq!(key_preview(Some("ключ-1234".as_bytes()), 4), "ключ…");
+        assert_eq!(key_preview(Some("clé-1234".as_bytes()), 4), "clé-…");
         assert_eq!(key_preview(Some(&[0xff, 0x01]), 10), "0xff01");
         assert_eq!(key_preview(Some(&[0xff; 10]), 8), "0xffffff…");
         assert_eq!(
@@ -511,7 +511,7 @@ mod tests {
         let ms = parse_timestamp("2026-11-26 10:00:00").unwrap();
         assert_eq!(timestamp(Some(ms)), "2026-11-26 10:00:00.000");
         assert_eq!(parse_timestamp("2026-11-26 10:00"), Some(ms));
-        assert_eq!(parse_timestamp("вчера"), None);
+        assert_eq!(parse_timestamp("yesterday"), None);
         assert_eq!(timestamp(None), "—");
     }
     #[test]

@@ -106,9 +106,9 @@ mod tests {
         assert!(matches_filter("status_paid", None, &v));
         assert!(matches_filter("USER", Some(b"user-17"), &Decoded::Null));
         assert!(matches_filter(
-            "привет",
+            "café",
             None,
-            &Decoded::Text("ПРИВЕТ, мир".into())
+            &Decoded::Text("CAFÉ, world".into())
         ));
         assert!(!matches_filter("zzz", Some(b"user-17"), &v));
         assert!(!matches_filter("ff", None, &Decoded::Binary(vec![0xff])));

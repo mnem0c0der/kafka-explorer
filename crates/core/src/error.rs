@@ -5,7 +5,7 @@ use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 
 use crate::text;
 
-/// Таймаут любой операции с Kafka.
+/// Timeout of any Kafka operation.
 pub const OP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -98,24 +98,21 @@ mod tests {
         let cases = [
             (
                 Error::Connect { detail: d() },
-                "Не удалось подключиться к брокеру: x",
+                "Could not connect to the broker: x",
             ),
-            (Error::Auth { detail: d() }, "Ошибка аутентификации: x"),
-            (
-                Error::Timeout { detail: d() },
-                "Превышено время ожидания: x",
-            ),
-            (Error::NotFound { what: d() }, "Не найдено: x"),
+            (Error::Auth { detail: d() }, "Authentication failed: x"),
+            (Error::Timeout { detail: d() }, "Timed out: x"),
+            (Error::NotFound { what: d() }, "Not found: x"),
             (
                 Error::Schema {
                     file: None,
                     line: Some(3),
                     detail: d(),
                 },
-                "Ошибка схемы: x",
+                "Schema error: x",
             ),
-            (Error::Config { detail: d() }, "Ошибка настроек: x"),
-            (Error::Other { detail: d() }, "Ошибка: x"),
+            (Error::Config { detail: d() }, "Settings error: x"),
+            (Error::Other { detail: d() }, "Error: x"),
         ];
         for (err, text) in cases {
             assert_eq!(err.to_string(), text);

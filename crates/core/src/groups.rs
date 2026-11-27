@@ -1,6 +1,6 @@
-//! Группы потребителей и отставание. Только чтение: потребитель для
-//! `group_lag` не подписывается и не фиксирует смещения, поэтому в группу
-//! не входит и ребалансировку не вызывает.
+//! Consumer groups and lag. Read-only: the consumer behind
+//! `group_lag` neither subscribes nor commits offsets, so it does not
+//! join the group and does not trigger a rebalance.
 
 use std::time::Instant;
 
@@ -28,7 +28,7 @@ pub struct PartitionLag {
     pub lag: i64,
 }
 
-/// Суммарное отставание по строкам.
+/// Total lag over the rows.
 pub fn total_lag(rows: &[PartitionLag]) -> i64 {
     rows.iter().map(|r| r.lag).sum()
 }
@@ -40,13 +40,13 @@ fn join_err(e: tokio::task::JoinError) -> Error {
 }
 
 impl Cluster {
-    /// Группы по имени. Состояние: librdkafka 2.16 (`rdkafka.c`,
-    /// `rd_kafka_DescribeGroups_resp_cb`) заполняет `state` через
-    /// `RD_KAFKAP_STR_DUP`, то есть всегда непустым указателем (для
-    /// null-строки протокола — пустая строка), а при ошибке разбора
-    /// `rd_kafka_list_groups` возвращает ошибку, а не список с null.
-    /// Поэтому `state()` безопасен. У групп нового протокола состояние и участники могут
-    /// отсутствовать: тогда состояние пустое, участников 0.
+    /// Groups by name. State: librdkafka 2.16 (`rdkafka.c`,
+    /// `rd_kafka_DescribeGroups_resp_cb`) fills `state` through
+    /// `RD_KAFKAP_STR_DUP`, so it is always a non-null pointer (an empty
+    /// string for the protocol's null string), and on a parse error
+    /// `rd_kafka_list_groups` returns an error, not a list with nulls.
+    /// So `state()` is safe. Groups of the new protocol may lack state and
+    /// members: then the state is empty and the member count is 0.
     pub async fn groups(&self) -> Result<Vec<GroupSummary>> {
         let meta = self.meta();
         let list = tokio::task::spawn_blocking(move || {
@@ -68,13 +68,13 @@ impl Cluster {
         Ok(list)
     }
 
-    /// Отставание группы по партициям с зафиксированным смещением,
-    /// по (топик, партиция). Несуществующая группа даёт пустой список.
+    /// Lag of a group over the partitions with a committed offset,
+    /// by (topic, partition). A nonexistent group gives an empty list.
     pub async fn group_lag(&self, group: &str) -> Result<Vec<PartitionLag>> {
         let meta = self.meta();
         let consumer = self.consumer(group, &[])?;
         tokio::task::spawn_blocking(move || {
-            // Метаданные и зафиксированные смещения делят один общий срок.
+            // Metadata and committed offsets share one overall deadline.
             let deadline = Instant::now() + OP_TIMEOUT;
             let md = meta.fetch_metadata(None, remaining(deadline, text::OP_METADATA)?)?;
             let mut tpl = TopicPartitionList::new();
@@ -87,14 +87,14 @@ impl Cluster {
             let committed = consumer.committed_offsets(tpl, left)?;
             let mut rows: Vec<(String, i32, i64)> = Vec::new();
             for e in committed.elements() {
-                // Ошибка партиции — не «нет фиксаций»: возвращаем её.
+                // A partition error is not "no commits": return it.
                 e.error()?;
                 if let Offset::Offset(o) = e.offset() {
                     rows.push((e.topic().to_string(), e.partition(), o));
                 }
             }
             rows.sort();
-            // Один общий срок на все запросы границ.
+            // One overall deadline for all bounds requests.
             let deadline = Instant::now() + OP_TIMEOUT;
             rows.into_iter()
                 .map(|(topic, partition, committed)| {

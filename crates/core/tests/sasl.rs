@@ -4,7 +4,7 @@ mod common;
 use common::profile;
 use kafka_explorer_core::{Cluster, Error, Profile, SaslMechanism, Security};
 
-/// Учётные данные локального тестового брокера из `docker-compose.yml`.
+/// Credentials of the local test broker from `docker-compose.yml`.
 fn sasl_profile() -> Profile {
     let mut p = profile();
     p.bootstrap_servers =

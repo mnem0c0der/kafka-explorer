@@ -1,390 +1,275 @@
-# Kafka Explorer
+<p align="center">
+  <img src="assets/icon.png" width="128" height="128" alt="Kafka Explorer icon">
+</p>
 
-Лёгкий настольный просмотрщик Apache Kafka на Rust: ядро (`crates/core`) поверх
-librdkafka и интерфейс на Iced 0.14 (`crates/app`). Главная цель — малое
-потребление памяти и полная безопасность для кластера: инструмент только
-читает и не оставляет в кластере следов.
+<h1 align="center">Kafka Explorer</h1>
 
-## Что умеет версия 1
+<p align="center">
+  A fast, lightweight, <strong>read-only</strong> desktop viewer for Apache Kafka.<br>
+  Browse topics, read and filter messages, decode Protobuf with your own <code>.proto</code> files,
+  and watch consumer lag — without ever changing anything on the cluster.
+</p>
 
-- Профили подключений: PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL; механизмы
-  SASL PLAIN, SCRAM-SHA-256, SCRAM-SHA-512; свой файл CA; дополнительные
-  параметры librdkafka в профиле.
-- Список топиков (с поиском и переключателем служебных топиков) и групп
-  потребителей. Можно подключить несколько профилей сразу: у каждого свои
-  списки. Списки раскрытого профиля занимают всю высоту левой панели (топики —
-  две трети, группы — треть; короткий список — ровно по своим строкам) и
-  прокручиваются каждый сам по себе, без общей прокрутки панели.
-- Таблица партиций выбранного топика: начальное и конечное смещение каждой
-  партиции и число сообщений в ней.
-- Чтение сообщений топика: с начала, последние N на партицию, с заданного
-  смещения, с заданного времени; одна партиция или все; постраничное чтение
-  («Читать», «Ещё», «Стоп»); режим «Следить» (follow).
-- Фильтр по подстроке в ключе или значении (без учёта регистра); результат
-  показывается страницами по найденным совпадениям.
-- Просмотр сообщения: значение, ключ, заголовки; JSON и декодированный
-  Protobuf — сворачиваемым деревом полей или текстом с подсветкой; длинный
-  текст листается страницами, ничего не обрезается.
-- Каждую долгую загрузку можно отменить кнопкой «Отмена».
-- Левую панель можно растянуть или сузить, перетащив границу между ней и
-  правой частью (например, чтобы прочитать длинные имена топиков); двойной
-  щелчок по границе возвращает исходную ширину. Ширина запоминается между
-  запусками. Если правая часть становится узкой, поле фильтра в панели
-  чтения переходит на отдельную строку под кнопками.
-- Колонки таблицы сообщений разделены тонкими линиями, их ширину можно менять,
-  перетаскивая разделитель в заголовке таблицы (курсор меняется на «↔»).
-  Разделитель слева от «Размер» двигает левую границу этой колонки; колонка
-  «Значение» занимает всё оставшееся место и не уже 120 точек. Двойной щелчок
-  по разделителю возвращает колонке исходную ширину. Ширины запоминаются между
-  запусками.
-- Тема оформления (светлая или тёмная) берётся из настроек системы.
-- Protobuf: декодирование по `.proto`-файлам из выбранных папок и режим без
-  схемы.
-- Группы потребителей: состояние, число участников, отставание (lag) по
-  партициям и суммарное.
-- Чтение идёт без группы потребителей и без фиксации смещений.
+<p align="center">
+  <a href="https://github.com/mnem0c0der/kafka-explorer/releases/latest"><strong>Download</strong></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#building-from-source">Build from source</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-## Сборка и запуск
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/protobuf-dark.png">
+    <img src="docs/screenshots/protobuf-light.png" alt="Reading a Protobuf topic: the message table and the decoded field tree">
+  </picture>
+</p>
 
-Нужны Rust 1.88, cmake, компилятор C/C++ (на macOS — Xcode Command Line
-Tools), perl и make: librdkafka и OpenSSL собираются из исходников вместе с
-приложением.
+## Why Kafka Explorer
 
-```bash
-cargo run --release -p kafka-explorer
-```
+- **Safe on production clusters.** It only reads. No consumer group is
+  joined, no offsets are committed, nothing is produced, created or deleted.
+  Partitions are assigned directly, so reading leaves no trace in the cluster.
+- **Light.** A native app written in Rust with [Iced](https://iced.rs) and
+  [librdkafka](https://github.com/confluentinc/librdkafka): no JVM, no
+  Electron, no browser. At most 5,000 messages (64 MiB) are kept in memory, so
+  memory stays flat however much you read.
+- **Protobuf without a schema registry.** Point it at the folders with your
+  `.proto` files and pick the message type for a topic.
+- **Cross-platform.** macOS, Linux and Windows; light and dark appearance
+  follow the system.
 
-Первая сборка компилирует librdkafka и OpenSSL и занимает несколько минут.
+## Features
 
-### Сборка на macOS
+**Clusters and profiles**
 
-Если линковка падает с ошибкой про SDK, укажите рабочий SDK:
+- PLAINTEXT, SSL, SASL_PLAINTEXT and SASL_SSL; SASL PLAIN, SCRAM-SHA-256 and
+  SCRAM-SHA-512; a custom CA certificate; any extra librdkafka property.
+- Passwords live in the OS keychain (macOS Keychain, Windows Credential
+  Manager, Secret Service on Linux), never in the settings file.
+- Several clusters connected at once; "Test connection" before saving.
 
-```bash
-export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-```
+**Topics and messages**
 
-## Настройки и пароли
+- Topic list with search and an internal-topics toggle.
+- Partition table: first offset, last offset and message count per partition.
+- Start reading from the beginning, the last N messages of each partition, an
+  offset, or a point in time; one partition or all of them.
+- Paged reading ("Read", "More", "Stop") and a **Follow** mode that keeps
+  showing new messages as they arrive, like `tail -f`.
+- A case-insensitive filter on key and value text.
+- A message table with resizable columns.
+- Message details: value, key and headers. JSON and decoded Protobuf are shown
+  as a collapsible field tree or as syntax-highlighted text. Long values are
+  paged, never truncated, and "Copy all" copies the full text.
 
-Файл настроек (TOML) лежит в каталоге настроек пользователя
-(крейт `directories`, `config_dir()/kafka-explorer/settings.toml`):
+**Protobuf**
 
-| ОС      | Путь                                                        |
-|---------|-------------------------------------------------------------|
-| macOS   | `~/Library/Application Support/kafka-explorer/settings.toml` |
-| Linux   | `$XDG_CONFIG_HOME/kafka-explorer/settings.toml` (по умолчанию `~/.config/...`) |
-| Windows | `%APPDATA%\kafka-explorer\settings.toml`                    |
+- Add one or more folders of `.proto` files (imports are resolved inside them),
+  then pick a message type per topic. The choice is remembered.
+- A broken file does not block the others; its error points at the file and line.
+- "Protobuf (no schema)" decodes any message by field numbers.
 
-Переменная окружения `KAFKA_EXPLORER_SETTINGS` (путь к файлу) переопределяет
-это расположение. Повреждённый файл приложение не перезаписывает.
+**Consumer groups**
 
-Пароли в файл не попадают. Они хранятся в связке ключей ОС (service
-`kafka-explorer`, account — имя профиля). Если связка ключей недоступна,
-пароль держится только в памяти и после закрытия приложения пропадает.
+- State, member count, committed offset, end offset and lag per partition,
+  and total lag.
 
-Обращения к связке ключей (чтение пароля при подключении, сохранение,
-удаление, переименование профиля) идут в фоне, а не в потоке интерфейса:
-окно не замирает, даже если система показывает свой запрос доступа к связке.
-Операции выполняются по одной в порядке нажатий, поэтому, например, удаление
-профиля и создание нового с тем же именем не перепутают пароли. Чтение пароля,
-которое ещё ждёт своей очереди, при отмене пропускается: и при отмене
-подключения, и при отмене проверки подключения в форме профиля (а также когда
-форма закрыта, поле в ней изменено или проверка запущена заново).
+Every long operation (connecting, loading lists, partition bounds, lag,
+schemas) can be cancelled.
 
-Пример файла:
+## Screenshots
+
+| | |
+|---|---|
+| ![Filtering JSON messages, dark theme](docs/screenshots/json-filter-dark.png) | ![Consumer group lag](docs/screenshots/consumer-lag-light.png) |
+| Filter a topic and inspect JSON as a tree | Lag of a consumer group, per partition |
+| ![Highlighted JSON text](docs/screenshots/json-text-dark.png) | ![Partitions and headers](docs/screenshots/partitions-headers-dark.png) |
+| The same value as highlighted text | Partition table and message headers |
+| ![Connection profile](docs/screenshots/profile-light.png) | ![Filtering JSON messages, light theme](docs/screenshots/json-filter-light.png) |
+| A connection profile with SSL | Light appearance |
+
+## Getting started
+
+### Install
+
+Download the archive for your system from the
+[latest release](https://github.com/mnem0c0der/kafka-explorer/releases/latest).
+
+| System | File | |
+|---|---|---|
+| macOS (Apple Silicon) | `KafkaExplorer-<version>-macos-arm64.zip` | Unzip and move **Kafka Explorer.app** to Applications. |
+| Linux (x86_64) | `KafkaExplorer-<version>-linux-x86_64.tar.gz` | Unpack and run `./kafka-explorer`. A `.desktop` file and an icon are included. |
+| Windows (x86_64) | `KafkaExplorer-<version>-windows-x86_64.zip` | Unzip and run `kafka-explorer.exe`. |
+
+`SHA256SUMS.txt` in the release lists the checksums.
+
+The binaries are not signed by a paid developer certificate, so the system
+asks once before the first launch:
+
+- **macOS:** open the app, then go to *System Settings → Privacy & Security* and
+  click **Open Anyway**. Or remove the download flag in a terminal:
+  `xattr -dr com.apple.quarantine "/Applications/Kafka Explorer.app"`.
+- **Windows:** in the SmartScreen dialog, click **More info → Run anyway**.
+
+On Linux the app needs a graphics driver with Vulkan or OpenGL, and an X11 or
+Wayland session. Without a GPU, start it with `ICED_BACKEND=tiny-skia` for
+software rendering. To keep passwords between launches, a Secret Service
+provider (GNOME Keyring or KWallet) must be running.
+
+### Connect
+
+1. Click **+ Profile**, enter a name and the bootstrap servers
+   (`host:port`, comma-separated), choose the security mode and, for SASL, the
+   mechanism, username and password.
+2. **Test connection**, then **Save**.
+3. Click **Connect** next to the profile: its topics and consumer groups
+   appear in the left column.
+
+### Read messages
+
+Select a topic, choose where to start (e.g. **Last N**, 100) and click
+**Read**. Click a row to see its value, key and headers below the table. Tick
+**Follow** to keep receiving new messages. Type in the filter field to see
+only messages whose key or value contains the text.
+
+A page is 500 messages; **More** reads the next page. With a filter, a page is
+500 matches, and the status line shows how many messages were scanned.
+
+### Decode Protobuf
+
+1. Under **Protobuf schemas** in the left column, click **Add folder** and pick
+   the folder with your `.proto` files. **Reload schemas** picks up changes.
+2. Open a topic and choose the message type (e.g. `shop.v1.Order`) in the
+   **Decoder** box. The choice is saved for that topic in the profile.
+
+**Auto** recognises JSON, text and binary data on its own.
+
+### Layout
+
+Drag the divider between the left column and the rest of the window, the split
+between the message table and the details, or the separators in the table
+header. Double-click the sidebar divider or a column separator to restore its
+default width. Column and sidebar widths are remembered.
+
+## Settings
+
+Settings are stored in a TOML file:
+
+| System | Location |
+|---|---|
+| macOS | `~/Library/Application Support/kafka-explorer/settings.toml` |
+| Linux | `$XDG_CONFIG_HOME/kafka-explorer/settings.toml` (usually `~/.config/…`) |
+| Windows | `%APPDATA%\kafka-explorer\settings.toml` |
+
+Set `KAFKA_EXPLORER_SETTINGS` to use another file. Passwords are not in this
+file: they are stored in the OS keychain under the service `kafka-explorer`,
+one entry per profile. If no keychain is available, a password is kept in
+memory until the app is closed. A settings file that cannot be read is never
+overwritten.
 
 ```toml
-proto_dirs = ["/путь/к/папке/с/proto"]
+proto_dirs = ["/path/to/protos"]
 
 [[profiles]]
 name = "local"
 bootstrap_servers = "localhost:9092"
-security = "Plaintext"
+security = "Plaintext"               # Plaintext | Ssl | SaslPlaintext | SaslSsl
+
+[profiles.topic_decoders."orders.v1".Protobuf]
+message_type = "shop.v1.Order"
+
+[[profiles]]
+name = "staging"
+bootstrap_servers = "kafka-1.staging:9093,kafka-2.staging:9093"
+security = "SaslSsl"
+sasl_mechanism = "ScramSha512"       # Plain | ScramSha256 | ScramSha512
+username = "explorer"
+ca_file = "/etc/ssl/certs/staging-ca.pem"
+
+[profiles.extra]
+"client.id" = "kafka-explorer"
 ```
 
-Когда вы перетаскиваете границу левой панели, в файл добавляется её ширина
-(`sidebar_width = 420.0`). Её можно удалить из файла — тогда панель снова
-откроется исходной ширины.
+Properties that would break the read-only guarantee or leak a password
+(`group.id`, `enable.auto.commit`, `sasl.password`, `ssl.key.password`, …)
+cannot be set in `extra`.
 
-Так же сохраняются ширины колонок таблицы сообщений — слева направо, без
-«Значения»: `column_widths = [48.0, 84.0, 176.0, 150.0, 72.0]` (партиция,
-смещение, время, ключ, размер). Без этой строки, или если чисел в ней не пять,
-колонки получают исходные ширины.
+## Building from source
 
-## Подключение
+Requirements: Rust 1.88 or newer, CMake, a C/C++ compiler, Perl and Make.
+librdkafka and OpenSSL are built from source and linked statically.
 
-Профиль создаётся кнопкой «+ профиль» (меняется кнопкой «Изменить»). В поле
-«Защита» выберите режим: «Без защиты», «SSL», «SASL без шифрования», «SASL через
-SSL» (в файле настроек это `Plaintext`, `Ssl`, `SaslPlaintext`, `SaslSsl`); для
-SASL — механизм, имя пользователя и пароль. Для SSL можно указать файл CA.
-
-## Protobuf
-
-1. В левой панели, раздел «Схемы Protobuf», нажмите «Добавить папку» и
-   выберите папку с `.proto`-файлами (импорты разрешаются внутри папок).
-   «Перечитать схемы» подхватывает правки. Схемы загружаются в фоне (под
-   списком папок в это время «Схемы: загрузка…», потом — число найденных
-   типов). Файл с ошибкой (синтаксис, импорт, которого нет в выбранных папках,
-   например `google/api/annotations.proto`) не мешает остальным: типы из
-   файлов, которые собрались, доступны, а ошибки показываются над окном —
-   первая полностью, с файлом и строкой, затем «и ещё N».
-2. Откройте топик и в поле «Декодер» выберите тип сообщения (например
-   `shop.v1.Order`). Выбор запоминается для топика в профиле.
-3. «Авто» определяет JSON, текст и бинарные данные сам. «Protobuf без схемы»
-   разбирает байты по номерам полей, без имён.
-
-Декодированное сообщение показывается в окне подробностей деревом полей или
-отформатированным JSON с именами полей из `.proto` (см. «Подробности
-сообщения»); фильтр ищет и по значениям полей.
-Декодер выбирается только для значения, ключ не разбирается.
-
-## Чтение: страницы, окно, лимиты
-
-- Страница — 500 сообщений. «Читать» начинает чтение, «Ещё» читает следующую
-  страницу, «Стоп» прерывает.
-- В памяти держится окно не больше **5 000 сообщений и 64 МиБ**; самые старые
-  вытесняются. Строка состояния показывает «строк в окне» и «вытеснено».
-- Над таблицей сообщений — строка `Партиций: N  ·  сообщений: M` (по два
-  пробела вокруг точки, как в строке состояния; M — сумма
-  разностей конечного и начального смещения по всем партициям). Нажатие на неё
-  раскрывает таблицу партиций: партиция, начало, конец, сообщений; числа
-  выровнены вправо и разделены по разрядам. Таблица не выше 6 строк, остальные
-  прокручиваются, так что таблица сообщений не уезжает вниз даже у топика с
-  сотнями партиций. «Читать» обновляет границы: пока новые загружаются, на
-  экране остаются прежние числа и таблица, новые просто заменяют их — строка не
-  мигает и ничего не сдвигается. У только что открытого топика до загрузки
-  видно `Партиций: …  ·  сообщений: …`. Если загрузка идёт дольше 0,4 секунды,
-  в конце строки появляются «Загрузка…» и «Отмена»; после отмены — «Не
-  загружено» и «Обновить»; при ошибке — текст ошибки и «Повторить».
-- С фильтром страница — это 500 найденных совпадений, а «просмотрено / найдено»
-  показывает, сколько сообщений просмотрено.
-- «Следить» (follow) после догоняния добавляет новые сообщения по мере
-  поступления. Как в `tail -f`: при догонянии таблица прокручивается к
-  последним сообщениям и дальше держит их на виду, пока вы в её конце; если
-  прокрутить вверх, новые строки добавляются, не сдвигая того, что вы читаете,
-  а возврат в конец снова включает прокрутку за новыми. Счётчики «просмотрено /
-  найдено» обновляются, как только поток затихает, а строка «Партиций ·
-  сообщений» — раз в 5 секунд, если пришли новые сообщения.
-
-## Подробности сообщения
-
-Под таблицей сообщений, за перетаскиваемой границей, — подробности выбранного
-сообщения: вкладки «Значение», «Ключ», «Заголовки» и кнопка «Копировать
-целиком», которая кладёт в буфер обмена весь текст открытой вкладки.
-
-- Значение в виде JSON (в том числе декодированный Protobuf) можно смотреть
-  «Деревом» или «Текстом»; выбор сохраняется, пока приложение открыто.
-- Дерево: объекты и массивы сворачиваются и разворачиваются щелчком, рядом
-  показано число элементов (`{6}`, `[15000]`). При открытии разворачивается
-  столько уровней, сколько помещается примерно в 2 000 строк. У узла с очень
-  большим числом детей показываются первые 10 000, дальше — строка «Показать
-  ещё». «Развернуть всё» и «Свернуть всё» действуют на всё дерево (развернуть
-  всё — не больше 20 000 строк). Длинные строки и ключи в дереве укорачиваются
-  до 200 символов с «…».
-- Текст: отформатированный JSON с подсветкой, обычный текст или
-  шестнадцатеричный дамп для двоичных данных. Длинный текст показывается
-  страницами по **64 КиБ** с кнопками «‹ Назад», «Страница N», «Дальше ›»;
-  ничего не обрезается, каждая страница доступна. Ключ и заголовки листаются
-  так же.
-
-## Отмена долгих операций
-
-Рядом с каждым видимым «Загрузка…» есть кнопка «Отмена»: подключение, списки
-топиков и групп, границы партиций, отставание группы, загрузка схем, проверка
-подключения в форме профиля. Ответ, пришедший после отмены, отбрасывается.
-
-Что видно после отмены:
-
-- списки топиков и групп, границы партиций, отставание группы — «Не загружено»
-  и кнопка «Обновить», которая загружает их снова;
-- подключение — профиль снова не подключён, с кнопкой «Подключить»;
-- загрузка схем — строка «найдено типов: N», схемы остаются прежними;
-- проверка подключения в форме — форма без результата проверки, как до нажатия
-  «Проверить подключение».
-
-## Тесты
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`) and
+  `brew install cmake`.
+- **Linux (Debian/Ubuntu):**
+  `sudo apt install build-essential cmake pkg-config libdbus-1-dev libgtk-3-dev libxkbcommon-dev`.
+- **Windows:** Visual Studio Build Tools, CMake, Strawberry Perl and NASM.
 
 ```bash
-cargo test --workspace          # модульные тесты
-cargo clippy --workspace --all-targets -- -D warnings
+git clone https://github.com/mnem0c0der/kafka-explorer.git
+cd kafka-explorer
+cargo run --release -p kafka-explorer
 ```
 
-Интеграционные тесты идут против локального брокера из `docker-compose.yml`
-(PLAINTEXT `localhost:9092`, SASL/PLAIN `localhost:9093`):
+The first build compiles librdkafka and OpenSSL and takes a few minutes.
+To build the macOS app bundle: `packaging/macos/bundle.sh target/release/kafka-explorer 1.0.0 KafkaExplorer.zip`.
+
+If linking fails on macOS with an SDK error, point the build at the installed SDK:
+`export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"`.
+
+## Development
+
+The workspace has two crates:
+
+- `crates/core` (`kafka-explorer-core`): profiles and settings, cluster
+  metadata, the reader, decoders and the keychain. No UI code.
+- `crates/app` (`kafka-explorer`): the Iced application. All user-visible text
+  is in `crates/app/src/strings.rs` and `crates/core/src/text.rs`.
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Integration tests run against the local broker from `docker-compose.yml`
+(PLAINTEXT on `localhost:9092`, SASL/PLAIN on `localhost:9093`):
 
 ```bash
 docker compose up -d --wait
 cargo test -p kafka-explorer-core --features integration
 ```
 
-После получения изменений в `docker-compose.yml` контейнер нужно пересоздать:
-`docker compose up -d --wait --force-recreate`.
+`KAFKA_BOOTSTRAP` and `KAFKA_SASL_BOOTSTRAP` override the brokers. Each run
+creates topics and groups with unique names; `docker compose down` removes
+them together with the container.
 
-Каждый прогон создаёт новые топики и группы с уникальными именами, и они
-копятся на тестовом брокере. `docker compose down` удаляет контейнер вместе с
-данными; после `docker compose up -d --wait` брокер снова пуст (демо-данные
-нужно засеять заново).
-
-Переменные окружения тестов: `KAFKA_BOOTSTRAP` (по умолчанию
-`localhost:9092`) и `KAFKA_SASL_BOOTSTRAP` (по умолчанию `localhost:9093`).
-
-Демо-данные для ручной проверки:
+Sample data to try the app by hand (JSON and Protobuf topics, a large topic,
+a consumer group; schemas in `crates/core/tests/fixtures/proto`):
 
 ```bash
 cargo run -p kafka-explorer-core --example seed -- localhost:9092
 ```
 
-Создаёт топики `demo-json` (3 партиции, 1 000 JSON-сообщений), `demo-orders`
-(Protobuf `shop.v1.Order`, схемы в `crates/core/tests/fixtures/proto`),
-`demo-big` (3 партиции, 1 000 000 сообщений), `demo-huge` (1 партиция, два
-больших JSON-значения: 15 000 небольших объектов с кириллицей, около 620 КиБ, —
-для дерева и листания; и объект со строкой в 200 000 символов, одна длинная
-строка около 195 КиБ), `demo-wide` (40 пустых партиций — таблица партиций
-прокручивается) и группу `demo-group`. Существующий топик заново не
-заполняется, поэтому повторный запуск ничего не дублирует; только в
-`demo-json` добавляется одно сообщение, чтобы его было видно при «Следить».
+Debug builds read `KAFKA_EXPLORER_DEV`, a `;`-separated script of UI steps
+(`connect:local;wait:3000;select-topic:local/demo-json;read`, see
+`crates/app/src/dev.rs`), and `KAFKA_EXPLORER_DEV_THEME=light|dark`. They are
+used for screenshots and memory measurements and are absent from release builds.
 
-## Замер памяти
+## Known limitations
 
-Показатель — RSS процесса (`ps -o rss=`), МиБ. Сценарий: приложение
-запускается, подключается к локальной Kafka, открывает `demo-big`, режим «С
-начала», 40 страниц по 500 сообщений (20 000 сообщений, окно заполняется на 10-й
-странице и дальше вытесняет). Точки: (а) покой после запуска, (б) после
-подключения, (в) после 1-й страницы, (г) после 40-й страницы.
+- Producing messages and creating, deleting or reconfiguring topics are out of
+  scope by design.
+- Protobuf schemas come from `.proto` files only: no Schema Registry, no Avro.
+  Only the message value is decoded, not the key.
+- No Kerberos (GSSAPI), OAuth or client certificates (mTLS).
+- Messages are ordered by offset within a partition; there is no global time
+  order across partitions, and the table cannot be sorted by column.
+- Groups using the new Kafka 4 consumer protocol may show an empty state and
+  member count; lag is still computed from committed offsets.
+- Prebuilt macOS binaries are for Apple Silicon; on Intel Macs, build from source.
 
-Дата: 2026-11-26. Машина: Apple M3 Max, 36 ГБ ОЗУ, macOS arm64. Замер сделан
-на сборке версии 1 до доработок интерфейса (дерево полей, листание текста,
-таблица партиций, фоновые обращения к связке ключей) и после них не
-повторялся.
+## License
 
-Замер в режиме чтения нужен сборке с отладочным хуком, которого нет в «чистом»
-релизе. Поэтому использованы два бинарника: **hook** — оптимизированная сборка
-с хуком (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release -p
-kafka-explorer --target-dir target/measure`) и **release** — обычный
-`cargo build --release` (его можно замерить только в покое, точка (а)).
-
-| Бинарник | Отрисовщик | Прогон | (а) покой | (б) подключено | (в) стр. 1 | стр. 10 | стр. 20 | стр. 30 | (г) стр. 40 | рост 30→40 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| hook | wgpu (по умолч.) | 1 | 100,0 | 105,6 | 114,8 | 117,1 | 117,8 | 117,8 | 117,8 | −0,01 % |
-| hook | wgpu (по умолч.) | 2 | 100,2 | 106,0 | 115,4 | 117,5 | 117,8 | 117,9 | 118,0 | 0,05 % |
-| release | wgpu (по умолч.) | 1 | 98,8 | — | — | — | — | — | — | — |
-| release | wgpu (по умолч.) | 2 | 99,9 | — | — | — | — | — | — | — |
-| hook | tiny-skia | 1 | 151,5 | 156,6 | 165,7 | 167,5 | 168,1 | 168,2 | 168,2 | −0,01 % |
-| hook | tiny-skia | 2 | 150,8 | 156,0 | 165,3 | 167,4 | 168,1 | 168,1 | 169,5 | 0,81 % |
-
-Выводы:
-
-- Память не растёт вместе с объёмом прочитанного: после заполнения окна
-  (10-я страница) значения стоят на месте; между 30-й и 40-й страницей рост не
-  больше 0,81 % (порог 5 %). Разница (г) − (в) — около 3 МиБ при окне из 5 000
-  строк (~183 байта значения каждая).
-- Большая часть потребления — само приложение в покое (около 100 МиБ с wgpu):
-  это стоимость Iced с GPU-отрисовкой, а не чтения.
-- Отрисовщик: программный отрисовщик tiny-skia включается без правки кода
-  переменной `ICED_BACKEND=tiny-skia`. В этом замере он потребляет **больше**
-  (около 151 МиБ в покое, 168 МиБ после 40 страниц против 100 и 118 МиБ у wgpu),
-  поэтому по умолчанию оставлен wgpu. Плавность прокрутки отдельно не
-  измерялась.
-
-## Что проверено вручную
-
-- SSL (шифрование и проверка сертификата) автоматически не проверялся: в
-  тестовом стенде нет TLS-листенера.
-- SCRAM-SHA-256/512 не проверялись против брокера: стенд поддерживает только
-  PLAIN (проверен интеграционными тестами). Для SCRAM проверена только сборка
-  конфигурации librdkafka модульным тестом.
-- Настоящая связка ключей ОС через фоновый поток хранилища вручную не
-  проверялась: автоматические тесты работают с хранилищем в памяти
-  (`MemoryStore`), а при ручных проверках профили SASL не сохранялись и пароли
-  не вводились. Проверка для человека, около двух минут, на SASL-листенере
-  стенда (`localhost:9093`, пользователь и пароль — в `docker-compose.yml`):
-  1. создать профиль «SASL без шифрования», механизм PLAIN, с паролем, и
-     сохранить;
-  2. закрыть и снова запустить приложение, нажать «Подключить» — подключение
-     должно пройти без запроса пароля (пароль прочитан из связки);
-  3. переименовать профиль через «Изменить», оставив поле пароля пустым, и
-     подключиться снова — тоже без запроса пароля;
-  4. удалить профиль и убедиться в «Связке ключей» (service `kafka-explorer`),
-     что записей под старым и новым именем не осталось.
-- Экраны проверялись снимками окна, а действия на них выполнялись отладочным
-  сценарием (см. ниже), а не мышью. Перетаскивание границы между таблицей и
-  подробностями, ввод с клавиатуры и щелчки мышью проверяются только человеком.
-- Светлая и тёмная темы сняты на всех основных экранах (боковая панель, форма
-  профиля, чтение с деревом и текстом, таблица партиций, группа, полоса ошибки)
-  и читаются. То, что приложение при запуске берёт тему системы, наблюдалось;
-  смена темы системы во время работы приложения не проверялась.
-
-## Известные ограничения
-
-Не входит в первую версию:
-
-- отправка сообщений, создание и удаление топиков, изменение настроек;
-- Avro и другие форматы, кроме Protobuf (слой декодеров допускает добавление);
-- Schema Registry и служебный префикс Confluent-сериализатора; схемы Protobuf
-  берутся только из `.proto`-файлов;
-- разбор ключа сообщения: декодер выбирается только для значения;
-- сортировка таблицы сообщений по столбцам и общий порядок по времени между
-  партициями;
-- ACL, квоты, настройки брокеров;
-- Kerberos (GSSAPI), OAuth, клиентские сертификаты (mTLS);
-- вкладки и несколько окон: открыт один топик или одна группа;
-- установщики, значок приложения, подпись, автообновление;
-- сборка и проверка под Linux и Windows: код не привязан к macOS, но версия 1
-  проверена только на macOS arm64.
-
-Кроме того:
-
-- Порядок сообщений между партициями не гарантируется: внутри партиции порядок
-  по смещению, общего порядка по времени между партициями нет.
-- Для групп нового протокола Kafka 4 состояние и число участников могут
-  отображаться пустыми; отставание считается по зафиксированным смещениям.
-- На macOS окно, оставленное в фоне, может перерисоваться с опозданием на
-  несколько секунд: это поведение системы (App Nap), а не ошибка приложения.
-- Операции со связкой ключей выполняются по одной. Пока системный запрос
-  доступа к связке остаётся без ответа, следующие операции с паролями (чтение
-  при подключении, сохранение, удаление) ждут его. Окно при этом не замирает, а
-  ждущее подключение можно отменить.
-
-Принятые предположения версии 1 (из дизайна):
-
-- Kafka: свежая 4.x в режиме KRaft; образ для тестов — официальный
-  `apache/kafka` той же ветки.
-- Масштаб: небольшой кластер — до сотен топиков и групп.
-- Вход: логин и пароль (SASL PLAIN или SCRAM), с шифрованием или без. Если на
-  рабочем кластере вход по Kerberos, OAuth или клиентскому сертификату, версия 1
-  к нему не подключится. Клиентский сертификат через дополнительные параметры
-  librdkafka (`ssl.certificate.location`, `ssl.key.location`) не проверялся и
-  годится в лучшем случае для ключа без пароля: `ssl.key.password` в
-  дополнительных параметрах запрещён, так как пароль попал бы в файл.
-
-## Для разработчиков: отладочный хук
-
-Только в отладочной сборке (`debug_assertions`) приложение читает переменную
-`KAFKA_EXPLORER_DEV` — сценарий шагов через `;`, например:
-
-```bash
-KAFKA_EXPLORER_DEV="connect:local;wait:3000;select-topic:local/demo-json;start:beginning;read" \
-  KAFKA_EXPLORER_SETTINGS=/путь/к/settings.toml cargo run -p kafka-explorer
-```
-
-Шаги: `connect:П`, `wait:мс`, `select-topic:П/топик`, `select-group:П/группа`,
-`start:beginning|last-n|offset|timestamp`, `read`, `more`, `stop`, `filter:текст`,
-`decoder:auto|raw|тип`, `select-record:партиция/смещение`, `partition:N|all`,
-`follow:on|off`, `tab:value|key|headers`, `mode:tree|text`, `page:N`,
-`toggle-bounds`, `cancel-bounds`, `sidebar:ширина`, `column:N:сдвиг`
-(перетащить разделитель колонки N, 0–4, на столько точек), `column-reset:N` и др. (полный список — в
-`crates/app/src/dev.rs`). Нужен для снимков экрана и замеров без кликов.
-
-Там же переменная `KAFKA_EXPLORER_DEV_THEME=dark|light` задаёт тему независимо
-от системной — чтобы снять оба вида на одной машине. Без неё приложение
-следует теме системы.
-
-В релизной сборке нет ни хука, ни переменной темы: строк `KAFKA_EXPLORER_DEV`
-и `KAFKA_EXPLORER_DEV_THEME` в релизном бинарнике нет.
-
-### Строки интерфейса
-
-Весь видимый пользователю текст собран по одному модулю на крейт:
-`crates/app/src/strings.rs` (интерфейс) и `crates/core/src/text.rs` (тексты
-ошибок ядра). Тесты-сторожа падают, если такая строка появится в другом файле,
-а также если связка ключей вызывается не из `crates/app/src/state/secrets.rs`.
+[MIT](LICENSE) © 2026 Mnem0c0der

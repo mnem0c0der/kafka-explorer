@@ -48,7 +48,7 @@ pub enum Step {
     /// Drags the divider so the left column is this wide, as a user would.
     SidebarWidth(f32),
     /// Drags the separator of this table column by this many pixels, as a
-    /// user would (`column:3:120`; for «Размер» a positive one moves it left).
+    /// user would (`column:3:120`; for "Size" a positive one moves it left).
     ColumnBy(usize, f32),
     /// Double click on the separator of this table column.
     ColumnReset(usize),
@@ -65,13 +65,13 @@ pub enum Step {
         group: String,
     },
     RefreshLag,
-    /// «Обновить» of a profile's lists.
+    /// "Refresh" of a profile's lists.
     Refresh(String),
-    /// «Отмена» beside a profile's loading lists.
+    /// "Cancel" beside a profile's loading lists.
     CancelLists(String),
-    /// «Отмена» beside the loading partition bounds.
+    /// "Cancel" beside the loading partition bounds.
     CancelBounds,
-    /// «Отмена» beside the loading group lag.
+    /// "Cancel" beside the loading group lag.
     CancelLag,
     /// A click on the partitions heading: opens or closes the table.
     ToggleBounds,
@@ -85,16 +85,16 @@ pub enum Step {
         offset: i64,
     },
     Tab(DetailTab),
-    /// «Копировать целиком».
+    /// "Copy all".
     CopyDetail,
-    /// «Дерево» / «Текст».
+    /// "Tree" / "Text".
     Mode(DetailMode),
     /// A click on the tree row of this node.
     TreeToggle(NodeId),
     TreeExpandAll,
     TreeCollapseAll,
     /// The pager's buttons: the page index from zero, as `Message::DetailPage`
-    /// (`page:1` shows «Страница 2»).
+    /// (`page:1` shows "Page 2").
     Page(usize),
 }
 
@@ -251,7 +251,7 @@ fn step_task(step: Step) -> Task<Message> {
             )))
             .chain(Task::done(Message::SidebarDragEnd)),
         Step::ColumnBy(column, by) => {
-            // The separator left of «Размер» widens it when moved left.
+            // The separator left of "Size" widens it when moved left.
             let by = if column == crate::state::columns::SIZE {
                 -by
             } else {

@@ -172,6 +172,6 @@ mod tests {
         );
         assert_eq!(kinds(r#"""#), vec![(r#"""#, Token::Str)]);
         assert_eq!(kinds(r#""\"#), vec![(r#""\"#, Token::Str)]);
-        assert_eq!(kinds(r#""ключ": "значение""#).len(), 2);
+        assert_eq!(kinds(r#""café": "value""#).len(), 2);
     }
 }

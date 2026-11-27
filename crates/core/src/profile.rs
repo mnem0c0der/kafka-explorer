@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::text;
 
-/// Ключи librdkafka, которые профиль не вправе переопределять через `extra`.
-/// Пароли среди них: `extra` пишется в файл настроек открытым текстом.
+/// librdkafka keys that a profile may not override through `extra`.
+/// Passwords are among them: `extra` is written to the settings file in plain text.
 pub const FORBIDDEN_EXTRA: [&str; 7] = [
     "group.id",
     "enable.auto.commit",
@@ -62,7 +62,7 @@ impl SaslMechanism {
     }
 }
 
-/// Выбор декодера значения для топика. В TOML: `orders = "Auto"` или
+/// Choice of the value decoder for a topic. In TOML: `orders = "Auto"` or
 /// `orders = { Protobuf = { message_type = "shop.v1.Order" } }`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub enum DecoderChoice {
@@ -74,7 +74,7 @@ pub enum DecoderChoice {
     ProtobufRaw,
 }
 
-/// Профиль подключения. Пароль здесь намеренно не хранится.
+/// A connection profile. The password is deliberately not stored here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
@@ -102,7 +102,7 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
     /// Widths of the message table's columns as the user last dragged them,
-    /// left to right without «Значение»; `None` until then.
+    /// left to right without "Value"; `None` until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<Vec<f32>>,
 }
@@ -124,7 +124,7 @@ impl Settings {
             .join("settings.toml"))
     }
 
-    /// Нет файла — настройки по умолчанию. Повреждённый файл не изменяется.
+    /// No file means default settings. A corrupted file is left unchanged.
     pub fn load(path: &Path) -> Result<Settings> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -136,7 +136,7 @@ impl Settings {
         toml::from_str(&text).map_err(|e| config_err(text::settings_corrupt(path, e)))
     }
 
-    /// Запись во временный файл рядом с целевым и переименование.
+    /// Writes to a temporary file next to the target, then renames.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)
             .map_err(|e| config_err(text::settings_serialize_failed(e)))?;
@@ -184,7 +184,7 @@ impl Profile {
         Ok(())
     }
 
-    /// Конфигурация клиента. Пароль берётся из хранилища секретов вызывающим кодом.
+    /// Client configuration. The password is taken from the secret store by the calling code.
     pub fn client_config(&self, password: Option<&str>) -> Result<rdkafka::ClientConfig> {
         self.validate()?;
         let mut c = rdkafka::ClientConfig::new();
@@ -193,7 +193,7 @@ impl Profile {
         c.set("socket.timeout.ms", "10000");
         c.set("security.protocol", self.security.protocol());
         if self.security.uses_sasl() {
-            // validate() гарантирует наличие механизма и имени пользователя.
+            // validate() guarantees a mechanism and a username.
             if let Some(m) = &self.sasl_mechanism {
                 c.set("sasl.mechanism", m.as_config());
             }

@@ -303,7 +303,7 @@ fn partitions_block(r: &Reading) -> Element<'_, Message> {
     };
     let note = |line: &'static str| text(line).size(SMALL_SIZE).style(text::secondary);
     // While a reload runs the last bounds stay on screen; only a slow load
-    // adds «Загрузка…» and «Отмена» at the end of the same line.
+    // adds "Loading…" and "Cancel" at the end of the same line.
     let shown: Option<&[PartitionBounds]> = match &r.bounds {
         Load::Idle => {
             return line(
@@ -499,8 +499,8 @@ fn cell<'a>(content: String, width: impl Into<Length>) -> Element<'a, Message> {
 }
 
 /// The column titles with a separator in every gap; a separator is dragged
-/// to set the width of the column it borders (left of «Значение», the column
-/// before it; right of it, «Размер») and double-clicked to reset it.
+/// to set the width of the column it borders (left of "Value", the column
+/// before it; right of it, "Size") and double-clicked to reset it.
 fn header_row<'a>(w: [f32; COLUMNS]) -> Element<'a, Message> {
     let title = |label: &str, width: Length| cell(label.to_string(), width);
     container(
@@ -591,7 +591,7 @@ fn record_row(r: &Record, w: [f32; COLUMNS], selected: bool) -> Element<'_, Mess
         .into()
 }
 
-/// A byte count in Б, КиБ or МиБ.
+/// A byte count in B, KiB or MiB.
 fn size_text(bytes: usize) -> String {
     const KIB: f64 = 1024.0;
     let b = bytes as f64;
@@ -610,9 +610,9 @@ mod tests {
 
     #[test]
     fn sizes_are_human_readable() {
-        assert_eq!(size_text(0), "0 Б");
-        assert_eq!(size_text(1023), "1023 Б");
-        assert_eq!(size_text(1536), "1.5 КиБ");
-        assert_eq!(size_text(3 * 1024 * 1024), "3.0 МиБ");
+        assert_eq!(size_text(0), "0 B");
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(1536), "1.5 KiB");
+        assert_eq!(size_text(3 * 1024 * 1024), "3.0 MiB");
     }
 }

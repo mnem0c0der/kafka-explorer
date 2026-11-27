@@ -1,4 +1,5 @@
-//! Guard: user-facing Russian text of the core lives only in `src/text.rs`.
+//! Guard: the core's source stays English (no Cyrillic anywhere, comments and
+//! tests included).
 
 use std::fs;
 use std::path::Path;
@@ -128,24 +129,21 @@ fn is_cyrillic(ch: char) -> bool {
     ('\u{0400}'..='\u{04FF}').contains(&ch)
 }
 
-fn scan(dir: &str, allowed: &[&str]) -> Vec<String> {
-    let mut files = Vec::new();
-    collect(Path::new(dir), &mut files);
-    files.sort();
-    let mut offenders = Vec::new();
-    for file in files {
-        let name = file.file_name().unwrap().to_string_lossy().to_string();
-        if allowed.contains(&name.as_str()) {
-            continue;
-        }
-        let src = fs::read_to_string(&file).unwrap();
-        for (line, text) in literals(&src) {
-            if text.chars().any(is_cyrillic) {
-                offenders.push(format!("{}:{line}: {text}", file.display()));
-            }
-        }
-    }
-    offenders
+/// Cyrillic characters built from escapes, so this file stays Cyrillic-free.
+fn cyr(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a' => '\u{0430}',
+            'b' => '\u{0431}',
+            'c' => '\u{0441}',
+            'k' => '\u{043A}',
+            _ => c,
+        })
+        .collect()
+}
+
+fn contains_cyrillic(text: &str) -> bool {
+    text.chars().any(is_cyrillic)
 }
 
 fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -161,21 +159,42 @@ fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 #[test]
 fn scanner_ignores_comments_raw_strings_and_lifetimes() {
-    let src = "// «комментарий»\n/// док «x»\nfn f<'a>(c: char) { let _ = 'я'; let _ = r#\"сырая \"строка\"\"#; }\n#[cfg(test)]\nmod t { const X: &str = \"тест\"; }\n";
-    let found: Vec<_> = literals(src);
-    // The raw string is a literal (Cyrillic inside it is caught); nothing else is.
+    let (word, other) = (cyr("abc"), cyr("kab"));
+    let src = format!(
+        "// {word}\n/// doc {word}\nfn f<'a>(c: char) {{ let _ = '{other}'; let _ = r#\"raw \"{word}\"\"#; }}\n#[cfg(test)]\nmod t {{ const X: &str = \"{word}\"; }}\n"
+    );
+    let found: Vec<_> = literals(&src);
+    // The raw string is a literal; nothing else is.
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].1.contains("сырая"));
-    assert!(literals("// \"тест\"\nlet a = 1; /* \"ещё\" */").is_empty());
-    assert_eq!(literals("let a = \"a\\\"б\";").len(), 1);
+    assert!(found[0].1.contains("raw"));
+    assert!(literals(&format!("// \"{word}\"\nlet a = 1; /* \"{word}\" */")).is_empty());
+    assert_eq!(literals(&format!("let a = \"a\\\"{other}\";")).len(), 1);
+    assert!(contains_cyrillic(&word) && !contains_cyrillic("café"));
 }
 
 #[test]
-fn cyrillic_literals_live_only_in_text_rs() {
-    let offenders = scan(concat!(env!("CARGO_MANIFEST_DIR"), "/src"), &["text.rs"]);
+fn sources_contain_no_cyrillic() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let mut files = Vec::new();
+    for dir in ["src", "tests", "examples"] {
+        let path = Path::new(root).join(dir);
+        if path.exists() {
+            collect(&path, &mut files);
+        }
+    }
+    files.sort();
+    let mut offenders = Vec::new();
+    for file in files {
+        let src = fs::read_to_string(&file).unwrap();
+        for (n, line) in src.lines().enumerate() {
+            if contains_cyrillic(line) {
+                offenders.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
+            }
+        }
+    }
     assert!(
         offenders.is_empty(),
-        "кириллица вне text.rs:\n{}",
+        "Cyrillic in the sources (the codebase is English):\n{}",
         offenders.join("\n")
     );
 }

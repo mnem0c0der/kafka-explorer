@@ -67,7 +67,7 @@ pub fn page(source: &PageSource<'_>, index: usize, page_bytes: usize) -> Page {
     }
 }
 
-/// The whole headers text, as `page` cuts it into pages (for «Копировать целиком»).
+/// The whole headers text, as `page` cuts it into pages (for "Copy all").
 pub fn headers_text(headers: &[(String, Vec<u8>)]) -> String {
     let mut out = Vec::new();
     let _ = write_headers(&mut out, headers);
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn text_pages_cover_the_whole_value_without_gaps() {
-        let text: String = (0..20_000).map(|i| format!("строка {i}\n")).collect();
+        let text: String = (0..20_000).map(|i| format!("ünïcödé {i}\n")).collect();
         let d = Decoded::Text(text.clone());
         let mut out = String::new();
         let mut i = 0;
@@ -339,10 +339,10 @@ mod tests {
 
     #[test]
     fn page_never_splits_a_character() {
-        let d = Decoded::Text("я".repeat(100_000));
+        let d = Decoded::Text("é".repeat(100_000));
         for i in 0..4 {
             let p = page(&PageSource::Value(&d), i, 64 * 1024);
-            assert!(p.text.chars().all(|c| c == 'я'));
+            assert!(p.text.chars().all(|c| c == 'é'));
         }
     }
 
@@ -394,8 +394,8 @@ mod tests {
             (p.text, p.has_more),
             (crate::format::hex_dump(&[1, 2]), false)
         );
-        let p = page(&PageSource::Value(&Decoded::Text("привет".into())), 0, 5);
-        assert_eq!((p.text.as_str(), p.has_more), ("пр", true));
+        let p = page(&PageSource::Value(&Decoded::Text("éééé".into())), 0, 5);
+        assert_eq!((p.text.as_str(), p.has_more), ("éé", true));
         let failed = Decoded::Failed {
             reason: "bad".into(),
             raw: vec![0; 100_000],
@@ -447,7 +447,7 @@ mod tests {
         let joined: Vec<&str> = all.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(joined.join("\n"), full);
         let failed = Decoded::Failed {
-            reason: "причина".into(),
+            reason: "reason".into(),
             raw,
         };
         let all = pages(&PageSource::Value(&failed), 1000);
@@ -461,7 +461,7 @@ mod tests {
     fn key_and_header_pages_are_their_whole_text() {
         let headers = vec![
             ("a".to_string(), b"1".to_vec()),
-            ("длинное-имя".to_string(), vec![0xff; 3_000]),
+            ("café-longer".to_string(), vec![0xff; 3_000]),
             ("c".to_string(), "x".repeat(5_000).into_bytes()),
         ];
         let text: String = pages(&PageSource::Headers(&headers), 1000)
@@ -470,7 +470,7 @@ mod tests {
             .collect();
         assert_eq!(text, headers_text(&headers));
         assert!(
-            text.starts_with("a            1\nдлинное-имя  0xffff"),
+            text.starts_with("a            1\ncafé-longer  0xffff"),
             "{}",
             &text[..40]
         );
@@ -511,8 +511,8 @@ mod tests {
             assert!(!all.last().unwrap().has_more);
             assert_eq!(all.concat_text(), text);
         }
-        // Cyrillic: two bytes a character, the page still full to its last byte.
-        let text = "я".repeat(size / 2);
+        // Non-ASCII: two bytes a character, the page still full to its last byte.
+        let text = "é".repeat(size / 2);
         let p = page(&PageSource::Value(&Decoded::Text(text.clone())), 0, size);
         assert_eq!((p.text, p.has_more), (text, false));
     }
@@ -543,9 +543,9 @@ mod tests {
     }
 
     #[test]
-    fn json_of_many_small_objects_with_cyrillic_is_paged_to_its_end() {
+    fn json_of_many_small_objects_with_non_ascii_is_paged_to_its_end() {
         let rows: Vec<_> = (0..15_000)
-            .map(|n| serde_json::json!({"n": n, "text": format!("строка {n}")}))
+            .map(|n| serde_json::json!({"n": n, "text": format!("ünïcödé {n}")}))
             .collect();
         let v = serde_json::json!({"id": 1, "rows": rows});
         let d = Decoded::Json(v.clone());
@@ -560,7 +560,7 @@ mod tests {
                 if i % 3 == 0 {
                     format!("line {i}\n")
                 } else {
-                    format!("строка {i} ёж\n")
+                    format!("ünïcödé {i} éé\n")
                 }
             })
             .collect();
@@ -571,7 +571,7 @@ mod tests {
             assert_pages_cover(&PageSource::Key(Some(&key)), 64 * 1024),
             text
         );
-        let headers = vec![("имя".to_string(), key)];
+        let headers = vec![("ñame".to_string(), key)];
         assert_eq!(
             assert_pages_cover(&PageSource::Headers(&headers), 64 * 1024),
             headers_text(&headers)

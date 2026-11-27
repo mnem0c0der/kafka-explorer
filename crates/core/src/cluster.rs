@@ -1,5 +1,5 @@
-//! Подключение к кластеру: метаданные топиков и границы партиций.
-//! Модуль только читает: ни фиксации смещений, ни подписок, ни продюсера.
+//! Connecting to a cluster: topic metadata and partition bounds.
+//! The module only reads: no offset commits, no subscriptions, no producer.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ use crate::error::{Error, OP_TIMEOUT, Result};
 use crate::profile::Profile;
 use crate::text;
 
-/// Группа, под которой читатель создаёт потребителя. Смещения в неё не пишутся.
+/// The group the reader creates its consumer under. No offsets are written to it.
 pub(crate) const READER_GROUP: &str = "kafka-explorer-reader";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,9 +32,9 @@ pub struct PartitionBounds {
     pub high: i64,
 }
 
-/// Запоминает глобальную ошибку входа. Брокер отвергает неверный пароль
-/// закрытием соединения, поэтому `fetch_metadata` видит лишь
-/// `BrokerTransportFailure`; настоящая причина приходит только в `error`.
+/// Remembers the global login error. The broker rejects a wrong password
+/// by closing the connection, so `fetch_metadata` only sees
+/// `BrokerTransportFailure`; the real cause arrives only in `error`.
 #[derive(Clone, Default)]
 pub(crate) struct AuthWatch {
     rejected: Arc<Mutex<Option<String>>>,
@@ -54,13 +54,13 @@ impl ClientContext for AuthWatch {
 
 impl ConsumerContext for AuthWatch {}
 
-/// Клиент метаданных: обычный потребитель с учётом отказа во входе.
+/// Metadata client: a plain consumer that tracks login refusals.
 pub(crate) type MetaConsumer = BaseConsumer<AuthWatch>;
 
 struct Inner {
-    /// Содержит пароль: наружу не отдаётся и в `Debug` не попадает.
+    /// Holds the password: never handed out and kept out of `Debug`.
     config: ClientConfig,
-    /// `None` только внутри `Drop`.
+    /// `None` only inside `Drop`.
     meta: Option<Arc<MetaConsumer>>,
 }
 
@@ -71,9 +71,9 @@ impl Inner {
 }
 
 impl Drop for Inner {
-    /// Уничтожение клиента librdkafka может блокировать поток: отдаём его
-    /// отдельному потоку, чтобы `drop(Cluster)` (в приложении — в потоке
-    /// интерфейса) возвращался сразу.
+    /// Destroying a librdkafka client may block the thread: it is handed
+    /// to a separate thread so that `drop(Cluster)` (in the app, on the
+    /// UI thread) returns at once.
     fn drop(&mut self) {
         if let Some(meta) = self.meta.take() {
             destroy_off_thread(meta);
@@ -81,14 +81,14 @@ impl Drop for Inner {
     }
 }
 
-/// Уничтожает значение в отдельном потоке; вызывающий не ждёт.
+/// Destroys the value on a separate thread; the caller does not wait.
 fn destroy_off_thread<T: Send + 'static>(value: T) {
     let _ = std::thread::Builder::new()
         .name("kafka-client-drop".into())
         .spawn(move || drop(value));
 }
 
-/// Оставшееся до общего срока время; по истечении — `Error::Timeout`.
+/// Time left until the overall deadline; once it has passed, `Error::Timeout`.
 pub(crate) fn remaining(deadline: Instant, what: &str) -> Result<std::time::Duration> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
@@ -100,17 +100,17 @@ pub(crate) fn remaining(deadline: Instant, what: &str) -> Result<std::time::Dura
     }
 }
 
-/// Длина одного запроса метаданных при проверке связи: между запросами
-/// разбираются события клиента, и отказ во входе виден сразу.
+/// Length of one metadata request during the connection check: between requests
+/// the client's events are processed, so a login refusal shows at once.
 const PROBE_SLICE: Duration = Duration::from_millis(500);
-/// Ожидание одного события при разборе.
+/// Wait for one event while processing.
 const PROBE_POLL: Duration = Duration::from_millis(100);
-/// Больше событий за один разбор не читается.
+/// No more events are read in one pass.
 const PROBE_EVENTS: usize = 100;
 
-/// Проверка связи: запрос метаданных короткими отрезками до общего срока
-/// `OP_TIMEOUT`. Отказ во входе возвращается как `Error::Auth`, как только
-/// он пришёл.
+/// Connection check: a metadata request in short slices up to the overall deadline
+/// `OP_TIMEOUT`. A login refusal is returned as `Error::Auth` as soon as
+/// it arrives.
 fn probe_connection(meta: &MetaConsumer, watch: &AuthWatch) -> Result<()> {
     let deadline = Instant::now() + OP_TIMEOUT;
     loop {
@@ -119,9 +119,9 @@ fn probe_connection(meta: &MetaConsumer, watch: &AuthWatch) -> Result<()> {
             Ok(_) => return Ok(()),
             Err(e) => e,
         };
-        // Колбэк ошибки вызывается из `poll`, а не из `fetch_metadata`.
-        // `poll` с нулевым таймаутом событий ошибки не отдаёт (проверено на
-        // тестовом брокере): ждём каждое не дольше `PROBE_POLL`.
+        // The error callback is invoked from `poll`, not from `fetch_metadata`.
+        // `poll` with a zero timeout does not deliver error events (checked on
+        // the test broker): wait for each for no longer than `PROBE_POLL`.
         for _ in 0..PROBE_EVENTS {
             if meta.poll(PROBE_POLL).is_none() {
                 break;
@@ -136,7 +136,7 @@ fn probe_connection(meta: &MetaConsumer, watch: &AuthWatch) -> Result<()> {
     }
 }
 
-/// Дешёвый в клонировании дескриптор подключения к кластеру.
+/// A cheap-to-clone handle to a cluster connection.
 #[derive(Clone)]
 pub struct Cluster {
     inner: Arc<Inner>,
@@ -158,7 +158,7 @@ fn build(config: &ClientConfig) -> Result<BaseConsumer> {
     Ok(BaseConsumer::from_config(config)?)
 }
 
-/// Номера партиций топика по возрастанию; неизвестный топик — `NotFound`.
+/// Partition numbers of a topic in ascending order; an unknown topic is `NotFound`.
 pub(crate) fn partition_ids<C: ConsumerContext>(
     consumer: &BaseConsumer<C>,
     topic: &str,
@@ -184,10 +184,10 @@ pub(crate) fn partition_ids<C: ConsumerContext>(
 }
 
 impl Cluster {
-    /// Создаёт клиента и запрашивает метаданные кластера: это и есть проверка связи.
+    /// Creates the client and requests the cluster metadata: that is the connection check.
     pub async fn connect(profile: &Profile, password: Option<&str>) -> Result<Cluster> {
         let mut config = profile.client_config(password)?;
-        // Запрос метаданных не должен создавать топики в кластере.
+        // A metadata request must not create topics in the cluster.
         config.set("allow.auto.create.topics", "false");
         let watch = AuthWatch::default();
         let meta = Arc::new(MetaConsumer::from_config_and_context(
@@ -207,8 +207,8 @@ impl Cluster {
         })
     }
 
-    /// Дескриптор без проверки связи: клиент создаётся, но ни один запрос
-    /// к брокеру не отправляется. Для тестов приложения.
+    /// A handle without a connection check: the client is created but no request
+    /// is sent to the broker. For the app's tests.
     #[doc(hidden)]
     pub fn offline(profile: &Profile) -> Result<Cluster> {
         let mut config = profile.client_config(None)?;
@@ -225,7 +225,7 @@ impl Cluster {
         })
     }
 
-    /// Топики по имени, по возрастанию. Внутренние (`__*`) только по запросу.
+    /// Topics by name, ascending. Internal ones (`__*`) only on request.
     pub async fn topics(&self, include_internal: bool) -> Result<Vec<TopicSummary>> {
         let meta = self.inner.meta();
         let md = tokio::task::spawn_blocking(move || meta.fetch_metadata(None, OP_TIMEOUT))
@@ -245,13 +245,13 @@ impl Cluster {
         Ok(topics)
     }
 
-    /// Границы всех партиций топика, по номеру партиции.
+    /// Bounds of all partitions of a topic, by partition number.
     pub async fn partition_bounds(&self, topic: &str) -> Result<Vec<PartitionBounds>> {
         let meta = self.inner.meta();
         let topic = topic.to_string();
         tokio::task::spawn_blocking(move || {
             let ids = partition_ids(&meta, &topic)?;
-            // Один общий срок на все запросы границ.
+            // One overall deadline for all bounds requests.
             let deadline = Instant::now() + OP_TIMEOUT;
             ids.into_iter()
                 .map(|partition| {
@@ -269,12 +269,12 @@ impl Cluster {
         .map_err(join_err)?
     }
 
-    /// Клиент метаданных: на нём выполняются запросы списка групп.
+    /// Metadata client: the group-list requests run on it.
     pub(crate) fn meta(&self) -> Arc<MetaConsumer> {
         self.inner.meta()
     }
 
-    /// Новый потребитель: конфигурация профиля, затем `group.id`, затем переопределения.
+    /// A new consumer: the profile's configuration, then `group.id`, then the overrides.
     pub(crate) fn consumer(
         &self,
         group_id: &str,
@@ -314,7 +314,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(250));
         let id = rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("значение не уничтожено");
+            .expect("value not destroyed");
         assert_ne!(id, std::thread::current().id());
     }
 

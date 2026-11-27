@@ -6,7 +6,7 @@
 //! - `demo-orders`: 1 partition, 100 `shop.v1.Order` (schemas in `tests/fixtures/proto`);
 //! - `demo-big`: 3 partitions, 1 000 000 messages of about 200 bytes;
 //! - `demo-huge`: 1 partition, two large JSON values: 15 000 small objects
-//!   with Cyrillic strings (about 620 KiB, for the tree and paging) and one
+//!   with non-ASCII strings (about 620 KiB, for the tree and paging) and one
 //!   object with a 200 000-character string (one long line, about 195 KiB);
 //! - `demo-wide`: 40 empty partitions (the partitions table scrolls).
 //!
@@ -89,7 +89,7 @@ fn send(p: &BaseProducer, mut record: BaseRecord<'_, str, [u8]>) {
 fn json_order(i: i64) -> String {
     let status = ["new", "paid", "shipped"][(i % 3) as usize];
     let note = if i == 777 {
-        r#","note":"needle: позвонить перед доставкой""#
+        r#","note":"needle: call before delivery""#
     } else {
         ""
     };
@@ -211,7 +211,7 @@ fn fill_big(p: &BaseProducer) {
 /// The values of `demo-huge`, in order.
 fn huge_values() -> [String; 2] {
     let rows: Vec<String> = (0..HUGE_ROWS)
-        .map(|n| format!(r#"{{"n": {n}, "text": "строка {n}"}}"#))
+        .map(|n| format!(r#"{{"n": {n}, "text": "ünïcödé {n}"}}"#))
         .collect();
     let many = format!(r#"{{"id": 1, "rows": [{}]}}"#, rows.join(", "));
     let blob = format!(

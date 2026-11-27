@@ -276,7 +276,7 @@ mod tests {
         // The reason carries the decoder's cause after the type name.
         match d.decode(Some(b"not protobuf")) {
             Decoded::Failed { reason, .. } => {
-                let prefix = "Не удалось декодировать как shop.v1.Order: ";
+                let prefix = "Could not decode as shop.v1.Order: ";
                 assert!(
                     reason.starts_with(prefix) && reason.len() > prefix.len(),
                     "{reason}"

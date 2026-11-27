@@ -1,190 +1,190 @@
-//! User-visible UI strings (Russian). Constants are added by tasks 13-16.
+//! Every user-visible text of the app, in one place.
 
 pub const APP_TITLE: &str = "Kafka Explorer";
-pub const NOTHING_SELECTED: &str = "Выберите топик или группу слева";
-pub const NO_PROFILES: &str = "Профилей нет";
+pub const NOTHING_SELECTED: &str = "Select a topic or a group on the left";
+pub const NO_PROFILES: &str = "No profiles";
 
-pub const TOPICS: &str = "Топики";
-pub const GROUPS: &str = "Группы";
-pub const CONNECT: &str = "Подключить";
-pub const DISCONNECT: &str = "Отключить";
-pub const CANCEL: &str = "Отмена";
-pub const REFRESH: &str = "Обновить";
-pub const RETRY: &str = "Повторить";
-pub const CONNECTING: &str = "Подключение…";
-pub const LOADING: &str = "Загрузка…";
-pub const EMPTY_LIST: &str = "Пусто";
+pub const TOPICS: &str = "Topics";
+pub const GROUPS: &str = "Groups";
+pub const CONNECT: &str = "Connect";
+pub const DISCONNECT: &str = "Disconnect";
+pub const CANCEL: &str = "Cancel";
+pub const REFRESH: &str = "Refresh";
+pub const RETRY: &str = "Retry";
+pub const CONNECTING: &str = "Connecting…";
+pub const LOADING: &str = "Loading…";
+pub const EMPTY_LIST: &str = "Empty";
 /// A load that was cancelled; the refresh button next to it starts it again.
-pub const NOT_LOADED: &str = "Не загружено";
+pub const NOT_LOADED: &str = "Not loaded";
 
-pub const PASSWORD: &str = "Пароль";
-pub const SEARCH_TOPICS: &str = "Поиск по имени";
-pub const SHOW_INTERNAL: &str = "Служебные топики";
+pub const PASSWORD: &str = "Password";
+pub const SEARCH_TOPICS: &str = "Search by name";
+pub const SHOW_INTERNAL: &str = "Internal topics";
 
-/// Suffix after a topic's partition count, e.g. "3 парт.".
-pub const PARTITIONS_SHORT: &str = "парт.";
-/// Suffix after a group's member count, e.g. "2 участ.".
-pub const MEMBERS_SHORT: &str = "участ.";
+/// Suffix after a topic's partition count, e.g. "3 part.".
+pub const PARTITIONS_SHORT: &str = "part.";
+/// Suffix after a group's member count, e.g. "2 members".
+pub const MEMBERS_SHORT: &str = "members";
 
-pub const NEW_PROFILE_BUTTON: &str = "+ профиль";
-pub const EDIT_PROFILE_BUTTON: &str = "Изменить";
-pub const NEW_PROFILE_TITLE: &str = "Новый профиль";
-pub const EDIT_PROFILE_TITLE: &str = "Профиль";
-pub const FIELD_NAME: &str = "Имя";
-pub const FIELD_SERVERS: &str = "Адреса брокеров";
-pub const FIELD_SERVERS_HINT: &str = "host:port, через запятую";
-pub const FIELD_SECURITY: &str = "Защита";
-pub const FIELD_MECHANISM: &str = "Механизм SASL";
-pub const FIELD_USERNAME: &str = "Пользователь";
+pub const NEW_PROFILE_BUTTON: &str = "+ Profile";
+pub const EDIT_PROFILE_BUTTON: &str = "Edit";
+pub const NEW_PROFILE_TITLE: &str = "New profile";
+pub const EDIT_PROFILE_TITLE: &str = "Profile";
+pub const FIELD_NAME: &str = "Name";
+pub const FIELD_SERVERS: &str = "Bootstrap servers";
+pub const FIELD_SERVERS_HINT: &str = "host:port, comma-separated";
+pub const FIELD_SECURITY: &str = "Security";
+pub const FIELD_MECHANISM: &str = "SASL mechanism";
+pub const FIELD_USERNAME: &str = "Username";
 /// Placeholder of the password field while editing a profile.
-pub const PASSWORD_KEEP: &str = "не менять";
-pub const FIELD_CA_FILE: &str = "Файл сертификата CA";
-pub const FIELD_CA_FILE_HINT: &str = "путь к .pem; пусто — системные сертификаты";
-pub const FIELD_EXTRA: &str = "Дополнительные параметры librdkafka";
-pub const FIELD_EXTRA_HINT: &str = "ключ=значение, по одному в строке";
+pub const PASSWORD_KEEP: &str = "unchanged";
+pub const FIELD_CA_FILE: &str = "CA certificate file";
+pub const FIELD_CA_FILE_HINT: &str = "path to a .pem; empty: system certificates";
+pub const FIELD_EXTRA: &str = "Extra librdkafka properties";
+pub const FIELD_EXTRA_HINT: &str = "key=value, one per line";
 pub const PASSWORD_NOT_STORED: &str =
-    "Связка ключей недоступна: пароль хранится только до закрытия приложения.";
-pub const TEST_CONNECTION: &str = "Проверить подключение";
-pub const TESTING: &str = "Проверка…";
-pub const TEST_OK: &str = "Подключение успешно";
-pub const SAVE: &str = "Сохранить";
-pub const DELETE_PROFILE: &str = "Удалить профиль";
-pub const DELETE_CONFIRM: &str = "Удалить без возврата?";
+    "The keychain is unavailable: the password is kept only until the app is closed.";
+pub const TEST_CONNECTION: &str = "Test connection";
+pub const TESTING: &str = "Testing…";
+pub const TEST_OK: &str = "Connection successful";
+pub const SAVE: &str = "Save";
+pub const DELETE_PROFILE: &str = "Delete profile";
+pub const DELETE_CONFIRM: &str = "Delete for good?";
 
-pub const SECURITY_PLAINTEXT: &str = "Без защиты";
+pub const SECURITY_PLAINTEXT: &str = "Plaintext";
 pub const SECURITY_SSL: &str = "SSL";
-pub const SECURITY_SASL_PLAINTEXT: &str = "SASL без шифрования";
-pub const SECURITY_SASL_SSL: &str = "SASL через SSL";
+pub const SECURITY_SASL_PLAINTEXT: &str = "SASL plaintext";
+pub const SECURITY_SASL_SSL: &str = "SASL over SSL";
 
-pub const NAME_TAKEN: &str = "Профиль с таким именем уже есть:";
-pub const EXTRA_LINE: &str = "Дополнительные параметры, строка";
-pub const EXTRA_EXPECTED: &str = "ожидается ключ=значение";
-pub const EXTRA_PASSWORD: &str = "пароль не задаётся в дополнительных параметрах (он попал бы в файл открытым текстом); укажите его в поле «Пароль»";
+pub const NAME_TAKEN: &str = "A profile with this name already exists:";
+pub const EXTRA_LINE: &str = "Extra properties, line";
+pub const EXTRA_EXPECTED: &str = "expected key=value";
+pub const EXTRA_PASSWORD: &str = "passwords do not belong in the extra properties (they would be written to the file in plain text); use the Password field";
 pub const SETTINGS_READ_ONLY: &str =
-    "Изменения не сохранены: файл настроек не удалось прочитать, поэтому он не перезаписывается.";
-pub const PASSWORD_SAVE_FAILED: &str = "Пароль не сохранён в связке ключей:";
-pub const PASSWORD_DELETE_FAILED: &str = "Пароль не удалён из связки ключей:";
+    "Changes not saved: the settings file could not be read, so it is not overwritten.";
+pub const PASSWORD_SAVE_FAILED: &str = "The password was not saved to the keychain:";
+pub const PASSWORD_DELETE_FAILED: &str = "The password was not removed from the keychain:";
 
-pub const SCHEMAS: &str = "Схемы Protobuf";
-pub const NO_PROTO_DIRS: &str = "Папки не выбраны";
-pub const ADD_PROTO_DIR: &str = "Добавить папку";
-pub const PICK_PROTO_DIR: &str = "Папка со схемами .proto";
-pub const RELOAD_SCHEMAS: &str = "Перечитать схемы";
+pub const SCHEMAS: &str = "Protobuf schemas";
+pub const NO_PROTO_DIRS: &str = "No folders selected";
+pub const ADD_PROTO_DIR: &str = "Add folder";
+pub const PICK_PROTO_DIR: &str = "Folder with .proto schemas";
+pub const RELOAD_SCHEMAS: &str = "Reload schemas";
 pub const REMOVE: &str = "×";
-/// Followed by the number of message types, e.g. "найдено типов: 2".
-pub const TYPES_FOUND: &str = "найдено типов:";
-/// After the first schema failure: "и ещё N" more files failed.
-pub const AND_MORE: &str = "и ещё";
-pub const SCHEMAS_LOADING: &str = "Схемы: загрузка…";
+/// Followed by the number of message types, e.g. "message types: 2".
+pub const TYPES_FOUND: &str = "message types:";
+/// After the first schema failure: "and N more" files failed.
+pub const AND_MORE: &str = "and";
+pub const SCHEMAS_LOADING: &str = "Schemas: loading…";
 pub const SCHEMAS_LOADING_WAIT: &str =
-    "Схемы ещё загружаются: начните чтение, когда загрузка закончится.";
+    "Schemas are still loading: start reading once they are loaded.";
 
-pub const START_BEGINNING: &str = "С начала";
-pub const START_LAST_N: &str = "Последние N";
-pub const START_OFFSET: &str = "Со смещения";
-pub const START_TIMESTAMP: &str = "С момента времени";
-pub const LAST_N_HINT: &str = "сколько";
-pub const OFFSET_HINT: &str = "смещение";
+pub const START_BEGINNING: &str = "From beginning";
+pub const START_LAST_N: &str = "Last N";
+pub const START_OFFSET: &str = "From offset";
+pub const START_TIMESTAMP: &str = "From time";
+pub const LAST_N_HINT: &str = "count";
+pub const OFFSET_HINT: &str = "offset";
 /// Placeholder of the time field: the format `format::parse_timestamp` reads, local time.
-pub const TIMESTAMP_HINT: &str = "ГГГГ-ММ-ДД ЧЧ:ММ[:СС]";
-pub const PARTITION: &str = "Партиция";
-pub const PARTITION_ALL: &str = "Все";
-pub const FILTER_HINT: &str = "Фильтр: подстрока ключа или значения";
-pub const FOLLOW: &str = "Следить";
-pub const DECODER: &str = "Декодер";
-pub const DECODER_AUTO: &str = "Авто";
-pub const DECODER_RAW: &str = "Protobuf без схемы";
-pub const DECODER_SEARCH: &str = "Поиск типа";
-pub const READ: &str = "Читать";
-pub const MORE: &str = "Ещё";
-pub const STOP: &str = "Стоп";
+pub const TIMESTAMP_HINT: &str = "YYYY-MM-DD HH:MM[:SS]";
+pub const PARTITION: &str = "Partition";
+pub const PARTITION_ALL: &str = "All";
+pub const FILTER_HINT: &str = "Filter: text in key or value";
+pub const FOLLOW: &str = "Follow";
+pub const DECODER: &str = "Decoder";
+pub const DECODER_AUTO: &str = "Auto";
+pub const DECODER_RAW: &str = "Protobuf (no schema)";
+pub const DECODER_SEARCH: &str = "Search type";
+pub const READ: &str = "Read";
+pub const MORE: &str = "More";
+pub const STOP: &str = "Stop";
 
-pub const LAST_N_INVALID: &str = "«Последние N»: нужно целое число больше нуля";
-pub const OFFSET_NEEDS_PARTITION: &str = "Чтобы читать со смещения, выберите партицию";
-pub const OFFSET_INVALID: &str = "Смещение: нужно целое неотрицательное число";
+pub const LAST_N_INVALID: &str = "Last N: a whole number above zero is needed";
+pub const OFFSET_NEEDS_PARTITION: &str = "Select a partition to read from an offset";
+pub const OFFSET_INVALID: &str = "Offset: a whole number, zero or above, is needed";
 pub const TIMESTAMP_INVALID: &str =
-    "Время: ожидается ГГГГ-ММ-ДД ЧЧ:ММ или ГГГГ-ММ-ДД ЧЧ:ММ:СС (местное время)";
-pub const NOT_CONNECTED: &str = "Профиль не подключён";
+    "Time: expected YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS (local time)";
+pub const NOT_CONNECTED: &str = "The profile is not connected";
 
-pub const STATUS_IDLE: &str = "Не читается";
-pub const STATUS_RUNNING: &str = "Чтение…";
-pub const STATUS_PAGE_END: &str = "Страница прочитана";
-pub const STATUS_FOLLOWING: &str = "Слежение за новыми сообщениями";
-pub const STATUS_FINISHED: &str = "Прочитано до конца";
-pub const STATUS_FAILED: &str = "Ошибка чтения";
-/// Followed by counts, e.g. "просмотрено 9 / найдено 1".
-pub const SCANNED: &str = "просмотрено";
-pub const MATCHED: &str = "найдено";
-pub const ROWS_IN_WINDOW: &str = "строк в окне:";
-pub const EVICTED: &str = "вытеснено";
+pub const STATUS_IDLE: &str = "Idle";
+pub const STATUS_RUNNING: &str = "Reading…";
+pub const STATUS_PAGE_END: &str = "Page read";
+pub const STATUS_FOLLOWING: &str = "Following new messages";
+pub const STATUS_FINISHED: &str = "Read to the end";
+pub const STATUS_FAILED: &str = "Read failed";
+/// Followed by counts, e.g. "scanned 9 / matched 1".
+pub const SCANNED: &str = "scanned";
+pub const MATCHED: &str = "matched";
+pub const ROWS_IN_WINDOW: &str = "rows in window:";
+pub const EVICTED: &str = "evicted";
 /// The heading of the partitions block: the partition count and the
 /// messages between their first and last offsets.
 /// The partitions line of a topic whose bounds are not loaded yet.
-pub const PARTITIONS_SUMMARY_PENDING: &str = "Партиций: …  ·  сообщений: …";
+pub const PARTITIONS_SUMMARY_PENDING: &str = "Partitions: …  ·  messages: …";
 
 pub fn partitions_summary(count: usize, messages: u64) -> String {
     format!(
-        "Партиций: {}  ·  сообщений: {}",
+        "Partitions: {}  ·  messages: {}",
         crate::format::thousands_unsigned(u64::try_from(count).unwrap_or(u64::MAX)),
         crate::format::thousands_unsigned(messages)
     )
 }
 /// Columns of the partitions table.
-pub const COL_FIRST_OFFSET: &str = "Начало";
-pub const COL_LAST_OFFSET: &str = "Конец";
-pub const COL_MESSAGES: &str = "Сообщений";
+pub const COL_FIRST_OFFSET: &str = "First";
+pub const COL_LAST_OFFSET: &str = "Last";
+pub const COL_MESSAGES: &str = "Messages";
 
-pub const COL_PARTITION: &str = "Парт.";
-pub const COL_OFFSET: &str = "Смещение";
-pub const COL_TIME: &str = "Время";
-pub const COL_KEY: &str = "Ключ";
-pub const COL_VALUE: &str = "Значение";
-pub const COL_SIZE: &str = "Размер";
-pub const NO_MESSAGES: &str = "Сообщений нет";
-pub const PRESS_READ: &str = "Нажмите «Читать»";
+pub const COL_PARTITION: &str = "Part.";
+pub const COL_OFFSET: &str = "Offset";
+pub const COL_TIME: &str = "Time";
+pub const COL_KEY: &str = "Key";
+pub const COL_VALUE: &str = "Value";
+pub const COL_SIZE: &str = "Size";
+pub const NO_MESSAGES: &str = "No messages";
+pub const PRESS_READ: &str = "Press Read";
 /// Size units of the table's size column.
-pub const BYTES: &str = "Б";
-pub const KIB: &str = "КиБ";
-pub const MIB: &str = "МиБ";
+pub const BYTES: &str = "B";
+pub const KIB: &str = "KiB";
+pub const MIB: &str = "MiB";
 
-pub const TAB_VALUE: &str = "Значение";
-pub const TAB_KEY: &str = "Ключ";
-pub const TAB_HEADERS: &str = "Заголовки";
-pub const COPY_ALL: &str = "Копировать целиком";
-pub const HEADER_NAME: &str = "Имя";
-pub const HEADER_VALUE: &str = "Значение";
-pub const NO_HEADERS: &str = "Заголовков нет";
-pub const NO_RECORD_SELECTED: &str = "Выберите сообщение в таблице";
+pub const TAB_VALUE: &str = "Value";
+pub const TAB_KEY: &str = "Key";
+pub const TAB_HEADERS: &str = "Headers";
+pub const COPY_ALL: &str = "Copy all";
+pub const HEADER_NAME: &str = "Name";
+pub const HEADER_VALUE: &str = "Value";
+pub const NO_HEADERS: &str = "No headers";
+pub const NO_RECORD_SELECTED: &str = "Select a message in the table";
 /// The two views of a JSON-shaped value (a decoded Protobuf message or JSON).
-pub const MODE_TREE: &str = "Дерево";
-pub const MODE_TEXT: &str = "Текст";
-pub const EXPAND_ALL: &str = "Развернуть всё";
-pub const COLLAPSE_ALL: &str = "Свернуть всё";
+pub const MODE_TREE: &str = "Tree";
+pub const MODE_TEXT: &str = "Text";
+pub const EXPAND_ALL: &str = "Expand all";
+pub const COLLAPSE_ALL: &str = "Collapse all";
 /// The pager under a detail text longer than one page.
-pub const PAGE_PREV: &str = "‹ Назад";
-pub const PAGE_NEXT: &str = "Дальше ›";
+pub const PAGE_PREV: &str = "‹ Previous";
+pub const PAGE_NEXT: &str = "Next ›";
 
 /// The page number under a paged detail text, counted from 1.
 pub fn page_number(n: usize) -> String {
-    format!("Страница {n}")
+    format!("Page {n}")
 }
 
 /// The button in place of the children of a tree node not shown yet.
 pub fn tree_more(hidden: usize) -> String {
     format!(
-        "Показать ещё · не показано {}",
+        "Show more · {} hidden",
         crate::format::thousands(i64::try_from(hidden).unwrap_or(i64::MAX))
     )
 }
 
-pub const GROUP_STATE: &str = "Состояние:";
-pub const GROUP_MEMBERS: &str = "участников:";
-pub const TOTAL_LAG: &str = "Суммарное отставание";
-pub const GROUP_NO_OFFSETS: &str = "У группы нет зафиксированных смещений";
-pub const COL_TOPIC: &str = "Топик";
-pub const COL_COMMITTED: &str = "Зафиксировано";
-pub const COL_END: &str = "Конец";
-pub const COL_LAG: &str = "Отставание";
+pub const GROUP_STATE: &str = "State:";
+pub const GROUP_MEMBERS: &str = "members:";
+pub const TOTAL_LAG: &str = "Total lag";
+pub const GROUP_NO_OFFSETS: &str = "The group has no committed offsets";
+pub const COL_TOPIC: &str = "Topic";
+pub const COL_COMMITTED: &str = "Committed";
+pub const COL_END: &str = "End";
+pub const COL_LAG: &str = "Lag";
 
 /// A JSON/Protobuf null value and a missing key.
 pub const NULL_VALUE: &str = "null";

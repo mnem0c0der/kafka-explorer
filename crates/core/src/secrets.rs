@@ -7,20 +7,20 @@ use crate::text;
 
 const SERVICE: &str = "kafka-explorer";
 const PROBE_ACCOUNT: &str = "__probe__";
-/// Максимальное время ожидания проверки связки ключей (диалог доступа может зависнуть).
+/// Longest wait for the keychain check (the access dialog may hang).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Хранилище паролей профилей. Пароли никогда не попадают в файл настроек.
+/// Store of profile passwords. Passwords never end up in the settings file.
 pub trait SecretStore: Send + Sync {
     fn get(&self, profile: &str) -> Result<Option<String>>;
     fn set(&self, profile: &str, password: &str) -> Result<()>;
-    /// Отсутствие записи — не ошибка.
+    /// A missing entry is not an error.
     fn delete(&self, profile: &str) -> Result<()>;
-    /// `true`, если пароли переживают перезапуск приложения.
+    /// `true` if passwords survive an app restart.
     fn persistent(&self) -> bool;
 }
 
-/// Связка ключей ОС: service = "kafka-explorer", account = имя профиля.
+/// The OS keychain: service = "kafka-explorer", account = the profile name.
 pub struct KeyringStore;
 
 impl KeyringStore {
@@ -29,8 +29,8 @@ impl KeyringStore {
     }
 }
 
-/// Текст берётся только из `Display` (без `Debug`, который у `BadEncoding`
-/// раскрыл бы байты пароля).
+/// The text is taken only from `Display` (not `Debug`, which for `BadEncoding`
+/// would reveal the password bytes).
 fn keyring_error(err: keyring::Error) -> Error {
     let detail = match err {
         keyring::Error::BadEncoding(_) => text::KEYRING_BAD_ENCODING.to_string(),
@@ -69,7 +69,7 @@ impl SecretStore for KeyringStore {
     }
 }
 
-/// Хранилище в памяти: запасной вариант, если связка ключей недоступна.
+/// In-memory store: the fallback if the keychain is unavailable.
 #[derive(Default)]
 pub struct MemoryStore {
     map: Mutex<HashMap<String, String>>,
@@ -114,9 +114,9 @@ fn probe(store: &KeyringStore) -> Result<()> {
     }
 }
 
-/// Связка ключей ОС, если она работает (запись, чтение и удаление `__probe__`),
-/// иначе хранилище в памяти. Проверка идёт в отдельном потоке с таймаутом, чтобы
-/// не зависнуть на системном диалоге.
+/// The OS keychain, if it works (write, read and delete of `__probe__`),
+/// otherwise the in-memory store. The check runs on a separate thread with a timeout so as
+/// not to hang on a system dialog.
 pub fn default_store() -> Arc<dyn SecretStore> {
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()

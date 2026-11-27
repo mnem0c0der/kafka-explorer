@@ -114,7 +114,7 @@ impl ClusterState {
     }
 
     /// After the search text or the internal-topics switch changed: a filter
-    /// that leaves no topic replaces the list with «Пусто», so its offset
+    /// that leaves no topic replaces the list with "Empty", so its offset
     /// starts again at the top. A non-empty result keeps the scrollable, which
     /// clamps the offset the same way the view does.
     pub fn topic_filter_changed(&mut self) {
@@ -338,18 +338,18 @@ mod tests {
         };
         scroll(&mut a);
         let _ = a.update(Message::ToggleProfile("local".into()));
-        assert_eq!(offsets(&a), (0.0, 0.0), "свёрнут");
+        assert_eq!(offsets(&a), (0.0, 0.0), "collapsed");
         let _ = a.update(Message::ToggleProfile("local".into()));
         scroll(&mut a);
         let _ = a.update(Message::Refresh("local".into()));
-        assert_eq!(offsets(&a), (0.0, 0.0), "перезагрузка");
+        assert_eq!(offsets(&a), (0.0, 0.0), "reload");
         let topics = (0..100).map(|i| topic(&format!("t{i}"))).collect();
         let _ = a.update(Message::TopicsLoaded("local".into(), Ok(topics)));
         scroll(&mut a);
         let _ = a.update(Message::TopicSearch("local".into(), "t1".into()));
-        assert_eq!(offsets(&a), (500.0, 500.0), "список остался");
-        let _ = a.update(Message::TopicSearch("local".into(), "нет такого".into()));
-        assert_eq!(offsets(&a).0, 0.0, "«Пусто» вместо списка");
+        assert_eq!(offsets(&a), (500.0, 500.0), "the list stayed");
+        let _ = a.update(Message::TopicSearch("local".into(), "no such topic".into()));
+        assert_eq!(offsets(&a).0, 0.0, "\"Empty\" instead of the list");
     }
 
     #[test]

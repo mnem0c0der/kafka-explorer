@@ -1,3 +1,6 @@
+// Release builds on Windows open no console window next to the app's.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 #[cfg(debug_assertions)]
 mod dev;
@@ -39,12 +42,24 @@ fn boot() -> (App, Task<Message>) {
     (app, Task::batch([schemas, script]))
 }
 
+/// The window's icon (Windows and Linux; macOS takes the bundle's): 64×64
+/// RGBA pixels drawn from `assets/icon.svg`.
+fn window_icon() -> Option<iced::window::Icon> {
+    const SIZE: u32 = 64;
+    let rgba = include_bytes!("../../../assets/icon-64.rgba");
+    iced::window::icon::from_rgba(rgba.to_vec(), SIZE, SIZE).ok()
+}
+
 fn main() -> iced::Result {
     // No `.theme(..)` in release: Iced then follows the system appearance.
     let app = iced::application(boot, App::update, App::view)
         .title(strings::APP_TITLE)
         .subscription(App::subscription)
-        .window_size((INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT));
+        .window(iced::window::Settings {
+            size: iced::Size::new(INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT),
+            icon: window_icon(),
+            ..iced::window::Settings::default()
+        });
     // Debug builds only: `KAFKA_EXPLORER_DEV_THEME` may force a theme for
     // captures; unset, `dev::theme` returns `None`, which keeps the system's.
     #[cfg(debug_assertions)]

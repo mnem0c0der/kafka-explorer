@@ -1,6 +1,6 @@
 //! Widths of the message table's columns, which the user drags by the
 //! separators in the table's header and which are kept between launches.
-//! «Значение» has no width of its own: it takes what the others leave.
+//! "Value" has no width of its own: it takes what the others leave.
 
 use iced::event::{self, Event};
 use iced::{mouse, window};
@@ -8,7 +8,7 @@ use kafka_explorer_core::Settings;
 
 use crate::app::{App, Message};
 
-/// The columns with a width of their own, left to right; «Значение» sits
+/// The columns with a width of their own, left to right; "Value" sits
 /// between `KEY` and `SIZE`.
 pub const PARTITION: usize = 0;
 pub const OFFSET: usize = 1;
@@ -23,7 +23,7 @@ pub const DEFAULT_COLUMN_WIDTHS: [f32; COLUMNS] = [48.0, 84.0, 176.0, 150.0, 72.
 pub const MIN_COLUMN_WIDTH: f32 = 36.0;
 /// Widest a saved width is taken as; anything wider in the file is cut to it.
 pub const MAX_COLUMN_WIDTH: f32 = 1200.0;
-/// Room a drag always leaves for «Значение».
+/// Room a drag always leaves for "Value".
 pub const MIN_VALUE_WIDTH: f32 = 120.0;
 /// The gap between two columns; its separator is grabbed there.
 pub const COLUMN_GAP: f32 = 8.0;
@@ -76,7 +76,7 @@ pub(crate) fn drag_event(
 }
 
 impl App {
-    /// Widest `column` may get now: the others and «Значение» at its minimum
+    /// Widest `column` may get now: the others and "Value" at its minimum
     /// still fit in the right side. Never below `MIN_COLUMN_WIDTH`.
     pub(crate) fn max_column_width(&self, column: usize) -> f32 {
         let others: f32 = (0..COLUMNS)
@@ -97,7 +97,7 @@ impl App {
     }
 
     /// The cursor is at `x` (window coordinates) with a separator held. The
-    /// separator left of «Размер» is that column's left edge, so moving it
+    /// separator left of "Size" is that column's left edge, so moving it
     /// right narrows the column.
     pub(crate) fn column_dragged(&mut self, x: f32) {
         let Some(drag) = self.column_drag.as_mut() else {

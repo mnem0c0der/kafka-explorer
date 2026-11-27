@@ -45,7 +45,7 @@ impl Reading {
     }
 
     /// The whole text of the selected record's current tab, uncut (for
-    /// «Копировать целиком»); built only when asked for.
+    /// "Copy all"); built only when asked for.
     pub fn full_detail_text(&self) -> Option<String> {
         let r = self.selected_record()?;
         Some(match self.tab {

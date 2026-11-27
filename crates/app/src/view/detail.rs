@@ -103,7 +103,7 @@ pub fn view(r: &Reading) -> Element<'_, Message> {
     body.into()
 }
 
-/// «Дерево» / «Текст», and in the tree «Развернуть всё» / «Свернуть всё».
+/// "Tree" / "Text", and in the tree "Expand all" / "Collapse all".
 fn mode_bar(r: &Reading) -> Element<'_, Message> {
     let mode = r.detail_mode();
     let choice = |label: &'static str, which: DetailMode| {
@@ -137,7 +137,7 @@ fn mode_bar(r: &Reading) -> Element<'_, Message> {
     bar.into()
 }
 
-/// «‹ Назад», the page number, «Дальше ›»; shown only for a text of several pages.
+/// "‹ Previous", the page number, "Next ›"; shown only for a text of several pages.
 fn pager_bar(r: &Reading) -> Element<'_, Message> {
     let index = r.page_index;
     row![

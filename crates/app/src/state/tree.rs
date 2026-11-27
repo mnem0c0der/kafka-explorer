@@ -13,13 +13,13 @@ use serde_json::Value;
 
 /// Open level after level while the visible rows stay within this many.
 pub const AUTO_EXPAND_ROWS: usize = 2_000;
-/// Most children of one node shown at a time; a «More» row shows the next ones.
+/// Most children of one node shown at a time; a "More" row shows the next ones.
 pub const CHILD_PAGE: usize = 10_000;
 /// Most characters of a scalar or a key in a row; a longer one is cut with `…`.
 pub const PREVIEW_CHARS: usize = 200;
 
 /// The number of a node in a depth-first (pre-order) walk of the value; the
-/// root is 0. A «More» row carries the id of the first child it hides.
+/// root is 0. A "More" row carries the id of the first child it hides.
 pub type NodeId = u32;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +43,7 @@ pub enum RowKind {
 pub struct TreeRow {
     pub id: NodeId,
     pub depth: u16,
-    /// The field name or array index; `None` for the root and «More» rows.
+    /// The field name or array index; `None` for the root and "More" rows.
     pub label: Option<String>,
     pub kind: RowKind,
     pub expanded: bool,
@@ -53,7 +53,7 @@ pub struct Tree {
     /// The visible rows, top to bottom; ids grow strictly down the list.
     rows: Vec<TreeRow>,
     /// For each row, the position of its node among its parent's children
-    /// (for a «More» row, of the first child it hides).
+    /// (for a "More" row, of the first child it hides).
     steps: Vec<u32>,
     /// Open containers and how many of their children are shown.
     open: HashMap<NodeId, usize>,
@@ -188,7 +188,7 @@ enum Fill {
     /// Open nodes are the ones in `open`.
     Follow,
     /// Every container is opened while the rows stay under `limit`; the
-    /// containers met after that stay closed, and open ones stop at a «More» row.
+    /// containers met after that stay closed, and open ones stop at a "More" row.
     OpenAll { limit: usize },
 }
 
@@ -228,7 +228,7 @@ impl Tree {
 
     /// Opens or closes the object or array `id`. Closing keeps which nodes
     /// under it are open, so they open again with it; the node itself opens
-    /// again with its first `CHILD_PAGE` children, whatever «More» had shown.
+    /// again with its first `CHILD_PAGE` children, whatever "More" had shown.
     pub fn toggle(&mut self, value: &Value, id: NodeId) {
         let Some(i) = self.row_of(id) else {
             return;
@@ -257,7 +257,7 @@ impl Tree {
         self.steps.splice(i + 1..i + 1, steps);
     }
 
-    /// Shows the next `CHILD_PAGE` children in place of the «More» row `id`.
+    /// Shows the next `CHILD_PAGE` children in place of the "More" row `id`.
     pub fn show_more(&mut self, value: &Value, id: NodeId) {
         let Some(i) = self.row_of(id) else {
             return;
@@ -282,7 +282,7 @@ impl Tree {
     }
 
     /// Opens every node, depth first, until `AUTO_EXPAND_ROWS * 10` rows are
-    /// shown; the rest stays closed or behind «More» rows.
+    /// shown; the rest stays closed or behind "More" rows.
     pub fn expand_all(&mut self, value: &Value) {
         self.open.clear();
         self.rebuild(
@@ -421,7 +421,7 @@ impl Tree {
 
     /// The rows of children `from..end` of `node` (id `node_id`; its children
     /// at depth `child_depth`, child `from` having id `first_id`) and of their
-    /// open subtrees, then a «More» row when children are left. Iterative.
+    /// open subtrees, then a "More" row when children are left. Iterative.
     #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn a_large_message_opens_its_root_and_leaves_the_big_array_closed() {
         let rows: Vec<_> = (0..15_000)
-            .map(|n| json!({"n": n, "text": format!("строка {n}")}))
+            .map(|n| json!({"n": n, "text": format!("ünïcödé {n}")}))
             .collect();
         let v = json!({"id": 1, "rows": rows});
         let t = Tree::new(&v);
@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn scalars_are_written_as_json_and_long_ones_visibly_cut() {
         let long_key = "k".repeat(300);
-        let v = json!({"s": "a\"b\n", "n": -1.5, "t": true, "z": null, "cut": "я".repeat(300), &long_key: 1});
+        let v = json!({"s": "a\"b\n", "n": -1.5, "t": true, "z": null, "cut": "é".repeat(300), &long_key: 1});
         let t = Tree::new(&v);
         let kinds: Vec<RowKind> = t.rows()[1..5].iter().map(|r| r.kind.clone()).collect();
         assert_eq!(
@@ -742,7 +742,7 @@ mod tests {
             panic!()
         };
         assert_eq!(cut.chars().count(), PREVIEW_CHARS + 1);
-        assert!(cut.starts_with("\"яя") && cut.ends_with('…'));
+        assert!(cut.starts_with("\"éé") && cut.ends_with('…'));
         let key = t.rows()[6].label.as_deref().unwrap();
         assert_eq!(key.chars().count(), PREVIEW_CHARS + 1);
         assert!(key.ends_with('…'));

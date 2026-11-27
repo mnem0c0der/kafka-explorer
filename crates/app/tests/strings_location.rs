@@ -1,4 +1,6 @@
-//! Guard: user-visible literals of the app live only in `src/strings.rs`.
+//! Guard: the app's source stays English (no Cyrillic anywhere, comments and
+//! tests included), and the user-visible literals "—", "null" and "⚠…" live
+//! only in `src/strings.rs`.
 
 use std::fs;
 use std::path::Path;
@@ -128,15 +130,12 @@ fn is_cyrillic(ch: char) -> bool {
     ('\u{0400}'..='\u{04FF}').contains(&ch)
 }
 
-/// A user-visible literal: any Cyrillic, the "no value" dash, the `null` word
+/// A user-visible literal: the "no value" dash, the `null` word
 /// and a decode-failure mark. Decorative glyphs (arrows, separators, `×`) are not words.
 fn is_visible(text: &str, file: &str) -> bool {
     // The JSON highlighter matches the grammar keyword `null`; it is not display text.
     let null_is_ui = file != "json_highlight.rs";
-    text.chars().any(is_cyrillic)
-        || text == "—"
-        || (null_is_ui && text == "null")
-        || text.starts_with('⚠')
+    text == "—" || (null_is_ui && text == "null") || text.starts_with('⚠')
 }
 
 fn scan(dir: &str, allowed: &[&str]) -> Vec<String> {
@@ -170,17 +169,62 @@ fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Cyrillic characters built from escapes, so this file stays Cyrillic-free.
+fn cyr(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a' => '\u{0430}',
+            'b' => '\u{0431}',
+            'c' => '\u{0441}',
+            'k' => '\u{043A}',
+            _ => c,
+        })
+        .collect()
+}
+
 #[test]
 fn scanner_ignores_comments_raw_strings_and_lifetimes() {
-    let src = "// «комментарий»\n/// док «x»\nfn f<'a>(c: char) { let _ = 'я'; let _ = r#\"сырая \"строка\"\"#; }\n#[cfg(test)]\nmod t { const X: &str = \"тест\"; }\n";
-    let found: Vec<_> = literals(src);
-    // The raw string is a literal (Cyrillic inside it is caught); nothing else is.
+    let (word, other) = (cyr("abc"), cyr("kab"));
+    let src = format!(
+        "// {word}\n/// doc {word}\nfn f<'a>(c: char) {{ let _ = '{other}'; let _ = r#\"raw \"{word}\"\"#; }}\n#[cfg(test)]\nmod t {{ const X: &str = \"{word}\"; }}\n"
+    );
+    let found: Vec<_> = literals(&src);
+    // The raw string is a literal; nothing else is.
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].1.contains("сырая"));
-    assert!(literals("// \"тест\"\nlet a = 1; /* \"ещё\" */").is_empty());
-    assert_eq!(literals("let a = \"a\\\"б\";").len(), 1);
+    assert!(found[0].1.contains("raw"));
+    assert!(literals(&format!("// \"{word}\"\nlet a = 1; /* \"{word}\" */")).is_empty());
+    assert_eq!(literals(&format!("let a = \"a\\\"{other}\";")).len(), 1);
     assert!(is_visible("—", "a.rs") && is_visible("null", "a.rs") && is_visible("⚠ x", "a.rs"));
     assert!(!is_visible("▾", "a.rs") && !is_visible("null", "json_highlight.rs"));
+    assert!(contains_cyrillic(&word) && !contains_cyrillic("café"));
+}
+
+fn contains_cyrillic(text: &str) -> bool {
+    text.chars().any(is_cyrillic)
+}
+
+#[test]
+fn sources_contain_no_cyrillic() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let mut files = Vec::new();
+    for dir in ["src", "tests"] {
+        collect(&Path::new(root).join(dir), &mut files);
+    }
+    files.sort();
+    let mut offenders = Vec::new();
+    for file in files {
+        let src = fs::read_to_string(&file).unwrap();
+        for (n, line) in src.lines().enumerate() {
+            if contains_cyrillic(line) {
+                offenders.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "Cyrillic in the sources (the codebase is English):\n{}",
+        offenders.join("\n")
+    );
 }
 
 #[test]
@@ -188,7 +232,7 @@ fn visible_literals_live_only_in_strings_rs() {
     let offenders = scan(concat!(env!("CARGO_MANIFEST_DIR"), "/src"), &["strings.rs"]);
     assert!(
         offenders.is_empty(),
-        "строки вне strings.rs:\n{}",
+        "literals outside strings.rs:\n{}",
         offenders.join("\n")
     );
 }

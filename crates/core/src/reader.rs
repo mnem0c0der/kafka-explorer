@@ -1,5 +1,5 @@
-//! Чтение топика потоком событий: с заданной позиции, страницами, с остановкой.
-//! Потребитель работает только через `assign`: ни подписок, ни фиксации смещений.
+//! Reading a topic as an event stream: from a given position, in pages, with a stop.
+//! The consumer works only through `assign`: no subscriptions, no offset commits.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -16,25 +16,25 @@ use crate::decode::{Decoded, Decoder, matches_filter};
 use crate::error::{Error, OP_TIMEOUT, Result};
 use crate::text;
 
-/// Ёмкость канала событий: больше этого читатель не держит в памяти.
+/// Capacity of the event channel: the reader holds no more than this in memory.
 const CHANNEL_CAPACITY: usize = 256;
-/// Таймаут одного `poll`.
+/// Timeout of one `poll`.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Как часто (в просмотренных сообщениях) отправляется `Progress`.
+/// How often (in scanned messages) `Progress` is sent.
 const PROGRESS_EVERY: u64 = 1000;
-/// Размер страницы по умолчанию.
+/// Default page size.
 const DEFAULT_PAGE_SIZE: usize = 500;
 
-/// Число работающих потоков чтения.
+/// Number of running reader threads.
 pub(crate) static ACTIVE_READERS: AtomicUsize = AtomicUsize::new(0);
 
-/// Число работающих потоков чтения (для тестов).
+/// Number of running reader threads (for tests).
 #[doc(hidden)]
 pub fn active_readers() -> usize {
     ACTIVE_READERS.load(Ordering::SeqCst)
 }
 
-/// Учитывает поток в `ACTIVE_READERS` до его выхода, в том числе при панике.
+/// Counts the thread in `ACTIVE_READERS` until it exits, including on panic.
 struct ActiveGuard;
 
 impl ActiveGuard {
@@ -58,9 +58,9 @@ pub enum StartAt {
         partition: i32,
         offset: i64,
     },
-    /// Миллисекунды Unix.
+    /// Unix milliseconds.
     Timestamp(i64),
-    /// Продолжение: (партиция, следующее смещение).
+    /// Continuation: (partition, next offset).
     Positions(Vec<(i32, i64)>),
 }
 
@@ -105,7 +105,7 @@ pub struct Record {
 }
 
 impl Record {
-    /// Оценка занимаемой памяти: сама запись, ключ, заголовки и значение.
+    /// Estimate of the memory taken: the record itself, key, headers and value.
     pub fn approx_bytes(&self) -> usize {
         let key = self.key.as_ref().map_or(0, Vec::len);
         let headers: usize = self
@@ -141,7 +141,7 @@ pub enum ReadEvent {
 }
 
 impl Cluster {
-    /// Читает топик в отдельном потоке. Уничтожение потока событий останавливает чтение.
+    /// Reads a topic on a separate thread. Dropping the event stream stops the read.
     pub fn read(&self, req: ReadRequest, decoder: Decoder) -> ReceiverStream<ReadEvent> {
         let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
         let cluster = self.clone();
@@ -160,12 +160,12 @@ impl Cluster {
     }
 }
 
-/// Состояние одной партиции запроса.
+/// State of one partition of the request.
 struct PartitionState {
     id: i32,
-    /// Верхняя граница, зафиксированная при открытии.
+    /// Upper bound, fixed at open time.
     end: i64,
-    /// Следующее смещение к чтению.
+    /// Next offset to read.
     next: i64,
     done: bool,
 }
@@ -173,34 +173,34 @@ struct PartitionState {
 struct Reader {
     consumer: BaseConsumer,
     topic: String,
-    /// Режим слежения: дочитанные партиции остаются назначенными.
+    /// Follow mode: partitions that are fully read stay assigned.
     follow: bool,
     scan: Scan,
 }
 
-/// Позиции партиций запроса и счётчики.
+/// Partition positions of the request and counters.
 struct Scan {
     parts: Vec<PartitionState>,
     scanned: u64,
     matched: u64,
 }
 
-/// Получатель событий уничтожен: чтение прекращается.
+/// The event receiver is dropped: reading stops.
 struct Stop;
 
 impl Reader {
-    /// Создаёт потребителя, вычисляет границы и начальные позиции и назначает партиции:
-    /// недочитанные, а в режиме слежения — все.
+    /// Creates the consumer, computes the bounds and start positions, and assigns the partitions:
+    /// the not yet fully read ones, or all of them in follow mode.
     fn open(cluster: &Cluster, req: &ReadRequest) -> Result<Reader> {
         let consumer = cluster.consumer(
             READER_GROUP,
             &[
                 ("queued.max.messages.kbytes", "8192"),
                 ("queued.min.messages", "1000"),
-                // Конец партиции виден и тогда, когда последние смещения — не записи
-                // (маркеры транзакций, отменённые пакеты).
+                // The end of a partition is visible even when the last offsets are not
+                // records (transaction markers, aborted batches).
                 ("enable.partition.eof", "true"),
-                // Позиция ниже начала журнала продолжается с нового начала.
+                // A position below the log start continues from the new start.
                 ("auto.offset.reset", "earliest"),
             ],
         )?;
@@ -221,7 +221,7 @@ impl Reader {
                 });
             }
         };
-        // Один общий срок на границы всех партиций и поиск по времени.
+        // One overall deadline for the bounds of all partitions and the time lookup.
         let deadline = Instant::now() + OP_TIMEOUT;
         let mut bounds = Vec::with_capacity(ids.len());
         for &id in &ids {
@@ -243,7 +243,7 @@ impl Reader {
                 StartAt::Beginning => low,
                 StartAt::LastN(n) => high.saturating_sub(i64::try_from(*n).unwrap_or(i64::MAX)),
                 StartAt::Offset { offset, .. } => *offset,
-                // Время не больше нуля — с начала; партиция без смещения — с конца.
+                // A time of zero or less means from the start; a partition without an offset, from the end.
                 StartAt::Timestamp(_) => by_time.as_ref().map_or(low, |found| {
                     found
                         .iter()
@@ -285,9 +285,9 @@ impl Reader {
         }
     }
 
-    /// Читает до последнего события (`PageEnd`, `Finished`, `Error`) и возвращает его;
-    /// `Err(Stop)` — получатель уничтожен. В режиме слежения после `CaughtUp`
-    /// ограничения страницы и бездействия снимаются и чтение идёт до остановки.
+    /// Reads up to the last event (`PageEnd`, `Finished`, `Error`) and returns it;
+    /// `Err(Stop)` means the receiver is dropped. In follow mode after `CaughtUp`
+    /// the page and idle limits are lifted and reading goes on until stopped.
     fn pump(
         &mut self,
         req: &ReadRequest,
@@ -298,10 +298,10 @@ impl Reader {
         let page_size = req.page_size.max(1) as u64;
         let mut caught_up = false;
         let mut last_message = Instant::now();
-        // Последняя нефатальная ошибка: попадает в текст таймаута.
+        // The last non-fatal error: goes into the timeout text.
         let mut last_error: Option<KafkaError> = None;
-        // Счётчик просмотренных, о котором приложение уже знает: в режиме
-        // слежения новые числа уходят, как только поток затихает.
+        // The scanned counter the app already knows about: in follow
+        // mode new numbers are sent as soon as the stream goes quiet.
         let mut reported: u64 = 0;
         loop {
             if !caught_up {
@@ -313,7 +313,7 @@ impl Reader {
                             matched: scan.matched,
                         });
                     }
-                    // Числа к моменту «догнали»: страниц и их концов больше не будет.
+                    // The numbers as of "caught up": there will be no more pages or page ends.
                     send(tx, scan.progress())?;
                     reported = scan.scanned;
                     send(tx, ReadEvent::CaughtUp)?;
@@ -329,7 +329,7 @@ impl Reader {
             }
             match self.consumer.poll(POLL_INTERVAL) {
                 None => {
-                    // Слежение: после новых сообщений поток затих — отдать числа.
+                    // Following: the stream went quiet after new messages, so send the numbers.
                     if caught_up && self.scan.scanned != reported {
                         send(tx, self.scan.progress())?;
                         reported = self.scan.scanned;
@@ -343,7 +343,7 @@ impl Reader {
                     }
                 }
                 Some(Err(KafkaError::PartitionEOF(id))) => {
-                    // Граница снята до начала чтения: конец партиции означает, что она достигнута.
+                    // The bound was fixed before reading began: a partition end means it is reached.
                     if self.scan.reached_end(id)
                         && let Err(e) = self.finish(id)
                     {
@@ -352,8 +352,8 @@ impl Reader {
                 }
                 Some(Err(e)) if is_terminal(&e) => return Ok(ReadEvent::Error(e.into())),
                 Some(Err(e)) => {
-                    // Нефатальная ошибка (недоступный брокер, координатор группы, таймаут):
-                    // librdkafka переподключается сам, чтение продолжается.
+                    // A non-fatal error (unreachable broker, group coordinator, timeout):
+                    // librdkafka reconnects by itself and reading goes on.
                     if caught_up
                         && e.rdkafka_error_code() == Some(RDKafkaErrorCode::AllBrokersDown)
                         && self
@@ -388,22 +388,22 @@ impl Reader {
         }
     }
 
-    /// Дочитанная партиция снимается с назначения; в режиме слежения остаётся.
+    /// A fully read partition is unassigned; in follow mode it stays.
     fn finish(&self, id: i32) -> rdkafka::error::KafkaResult<()> {
         if self.follow {
             return Ok(());
         }
         let mut tpl = TopicPartitionList::new();
         tpl.add_partition(&self.topic, id);
-        // Для потребителя без подписки (протокол перебалансировки NONE) librdkafka
-        // допускает incremental_unassign вне обработчика перебалансировки.
+        // For a consumer without a subscription (rebalance protocol NONE) librdkafka
+        // allows incremental_unassign outside the rebalance handler.
         self.consumer.incremental_unassign(&tpl)
     }
 }
 
-/// Ошибка из `poll`, после которой чтение не может продолжаться: фатальная ошибка
-/// клиента, отсутствие топика или партиции, отказ в доступе к топику или во входе.
-/// Остальные ошибки librdkafka переживает сама (переподключение, повтор запроса).
+/// An error from `poll` after which reading cannot continue: a fatal client
+/// error, a missing topic or partition, a denied access to the topic, or a login refusal.
+/// librdkafka survives the other errors itself (reconnect, request retry).
 fn is_terminal(e: &KafkaError) -> bool {
     match e {
         KafkaError::MessageConsumptionFatal(_) => true,
@@ -420,7 +420,7 @@ fn is_terminal(e: &KafkaError) -> bool {
     }
 }
 
-/// Первое смещение с временем не раньше `ms` для каждой партиции, где оно есть.
+/// For each partition that has one, the first offset with a time not earlier than `ms`.
 fn offsets_for_time(
     consumer: &BaseConsumer,
     topic: &str,
@@ -444,7 +444,7 @@ fn offsets_for_time(
 }
 
 impl Scan {
-    /// Отмечает конец партиции; `true`, если она дочитана только сейчас.
+    /// Marks a partition end; `true` if it has only now been fully read.
     fn reached_end(&mut self, id: i32) -> bool {
         match self.parts.iter_mut().find(|p| p.id == id && !p.done) {
             Some(part) => {
@@ -455,8 +455,8 @@ impl Scan {
         }
     }
 
-    /// Учитывает сообщение партиции запроса (в режиме слежения — любой, иначе —
-    /// недочитанной); прочие пропускаются.
+    /// Accounts for a message of a request partition (in follow mode any one,
+    /// otherwise a not fully read one); the rest are skipped.
     fn take(
         &mut self,
         message: &BorrowedMessage<'_>,
@@ -527,15 +527,15 @@ impl Scan {
     }
 }
 
-/// Результат учёта одного сообщения.
+/// Result of accounting for one message.
 struct Taken {
-    /// Запись, если она совпала с фильтром.
+    /// The record, if it matched the filter.
     record: Option<Record>,
-    /// Партиция, дочитанная этим сообщением.
+    /// The partition fully read by this message.
     finished: Option<i32>,
 }
 
-/// Отправка с ожиданием места в канале; уничтоженный получатель останавливает чтение.
+/// Sends, waiting for room in the channel; a dropped receiver stops the read.
 fn send(tx: &mpsc::Sender<ReadEvent>, event: ReadEvent) -> std::result::Result<(), Stop> {
     tx.blocking_send(event).map_err(|_| Stop)
 }

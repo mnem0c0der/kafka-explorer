@@ -1,8 +1,11 @@
 [package]
 name = "kafka-explorer-core"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
+description = "Core of Kafka Explorer: cluster metadata, reading and decoding"
+license = "MIT"
+repository = "https://github.com/mnem0c0der/kafka-explorer"
 
 [dependencies]
 rdkafka = { version = "0.40", default-features = false, features = ["cmake-build", "ssl-vendored", "libz-static", "zstd"] }

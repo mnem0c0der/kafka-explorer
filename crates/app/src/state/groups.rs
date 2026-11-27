@@ -96,7 +96,7 @@ impl App {
         };
     }
 
-    /// Stops the lag request; the screen shows "not loaded" with «Обновить».
+    /// Stops the lag request; the screen shows "not loaded" with "Refresh".
     /// The request moves to a fresh id, so its late answer is dropped.
     pub(crate) fn cancel_lag(&mut self) {
         if self

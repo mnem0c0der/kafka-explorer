@@ -71,7 +71,7 @@ async fn unknown_topic_is_not_found() {
         c.partition_bounds("no-such-topic-xyz").await,
         Err(Error::NotFound { .. })
     ));
-    // Запрос не должен создавать топик в кластере.
+    // A request must not create a topic in the cluster.
     assert!(
         !c.topics(true)
             .await

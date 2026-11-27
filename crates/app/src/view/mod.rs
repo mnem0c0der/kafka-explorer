@@ -90,15 +90,15 @@ pub fn error_bar(message: &str) -> Element<'_, Message> {
         .into()
 }
 
-/// An action button: the theme's primary colour (the blue of «Читать») while it
+/// An action button: the theme's primary colour (the blue of "Read") while it
 /// can be pressed, the neutral disabled look when it cannot. Tabs and switches
-/// keep primary for the chosen option and secondary for the others, «Стоп»
+/// keep primary for the chosen option and secondary for the others, "Stop"
 /// stays red, and link-like text buttons stay plain.
 pub fn action(theme: &Theme, status: button::Status) -> button::Style {
     neutral_when_disabled(button::primary)(theme, status)
 }
 
-/// A button that stops or undoes something («Стоп», «Отключить», «Отмена»):
+/// A button that stops or undoes something ("Stop", "Disconnect", "Cancel"):
 /// red while it can be pressed, the neutral disabled look when it cannot.
 pub fn stop(theme: &Theme, status: button::Status) -> button::Style {
     neutral_when_disabled(button::danger)(theme, status)

@@ -71,7 +71,7 @@ pub enum ReadField {
     Follow(bool),
 }
 
-/// How long a bounds load may take before «Загрузка…» and «Отмена» show:
+/// How long a bounds load may take before "Loading…" and "Cancel" show:
 /// shorter loads only change the numbers, without a flash of the loading line.
 pub const BOUNDS_SLOW_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -85,7 +85,7 @@ pub struct Reading {
     /// the summary and the table do not flash; `None` for a new topic.
     pub bounds_last: Option<Vec<PartitionBounds>>,
     /// The running load has taken longer than `BOUNDS_SLOW_AFTER`: only then
-    /// do «Загрузка…» and «Отмена» appear beside the summary.
+    /// do "Loading…" and "Cancel" appear beside the summary.
     pub bounds_slow: bool,
     /// The partitions table under the bounds summary is shown.
     pub bounds_open: bool,
@@ -105,7 +105,7 @@ pub struct Reading {
     pub tab: DetailTab,
     pub status: ReadStatus,
     pub next: Option<Vec<(i32, i64)>>,
-    /// The first page's request of the current read: «Ещё» continues it,
+    /// The first page's request of the current read: "More" continues it,
     /// whatever the form fields say now.
     pub active: Option<ReadRequest>,
     pub scanned: u64,
@@ -556,7 +556,7 @@ impl App {
         }
     }
 
-    /// Stops loading the bounds; they show as not loaded, with «Обновить».
+    /// Stops loading the bounds; they show as not loaded, with "Refresh".
     /// The load moves to a fresh id, so its late answer is dropped.
     pub(crate) fn cancel_bounds(&mut self) {
         if self
@@ -574,7 +574,7 @@ impl App {
             r.bounds_request = id;
             r.bounds = Load::Idle;
             r.bounds_slow = false;
-            // «Не загружено» replaces the summary and the table.
+            // "Not loaded" replaces the summary and the table.
             r.bounds_scroll_y = 0.0;
         }
     }
@@ -692,7 +692,7 @@ impl App {
         if more {
             task
         } else {
-            // «Читать» also refreshes the bounds line, under the read's id.
+            // "Read" also refreshes the bounds line, under the read's id.
             Task::batch([task, snap_table_to_top(), self.load_bounds_as(run_id)])
         }
     }
@@ -867,17 +867,17 @@ mod tests {
     #[test]
     fn invalid_input_is_reported_not_sent() {
         let mut x = r();
-        x.last_n = "много".into();
+        x.last_n = "many".into();
         assert!(x.request().is_err());
         x.start = StartChoice::Offset;
         x.partition = None;
         x.offset = "1".into();
-        assert!(x.request().is_err()); // нужна партиция
+        assert!(x.request().is_err()); // a partition is needed
         x.partition = Some(0);
         x.offset = "abc".into();
         assert!(x.request().is_err());
         x.start = StartChoice::Timestamp;
-        x.timestamp = "вчера".into();
+        x.timestamp = "yesterday".into();
         assert!(x.request().is_err());
     }
 
@@ -887,7 +887,7 @@ mod tests {
         // The brief's test uses the default start (LastN), which contradicts
         // `last_n_mode_never_offers_more`; paging is a property of the other modes.
         x.start = StartChoice::Beginning;
-        // «Ещё» continues the started read: `read_start` stores its request.
+        // "More" continues the started read: `read_start` stores its request.
         x.active = Some(x.request().unwrap());
         x.status = ReadStatus::Running;
         x.run_id = 1;
@@ -1013,7 +1013,7 @@ mod tests {
     fn last_n_mode_never_offers_more() {
         let mut x = r();
         x.status = ReadStatus::Running;
-        x.run_id = 1; // start = LastN по умолчанию
+        x.run_id = 1; // start = LastN by default
         x.active = Some(x.request().unwrap());
         x.apply(
             1,
@@ -1056,7 +1056,7 @@ mod tests {
         }
         let x = a.reading.as_ref().unwrap();
         assert!(x.can_more());
-        let q = x.more_request().expect("«Ещё» по начатому запросу");
+        let q = x.more_request().expect("\"More\" for a started request");
         assert_eq!(q.filter.as_deref(), Some("paid"));
         assert_eq!(q.partitions, Partitions::One(1));
         assert!(!q.follow);
@@ -1097,7 +1097,7 @@ mod tests {
             (3, 110)
         );
         assert_eq!(bounds_summary(&[]), (0, 0));
-        assert_eq!(bounds_summary(&[b(0, 10, 5)]), (1, 0)); // перевёрнутые границы не дают отрицательного
+        assert_eq!(bounds_summary(&[b(0, 10, 5)]), (1, 0)); // inverted bounds never give a negative
         assert_eq!(
             bounds_summary(&[b(0, 0, i64::MAX), b(1, 0, i64::MAX)]).1,
             2 * (i64::MAX as u64)
@@ -1112,7 +1112,7 @@ mod tests {
         assert!(!a.reading.as_ref().unwrap().bounds_open);
         let _ = a.update(Message::ToggleBounds);
         assert!(a.reading.as_ref().unwrap().bounds_open);
-        let _ = a.update(Message::ReadStart); // перезагружает границы
+        let _ = a.update(Message::ReadStart); // reloads the bounds
         assert!(a.reading.as_ref().unwrap().bounds_open);
     }
 
@@ -1136,9 +1136,9 @@ mod tests {
         let _ = a.update(Message::ToggleBounds);
         let _ = a.update(Message::BoundsScrolled(800.0));
         assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 800.0);
-        let _ = a.update(Message::ToggleBounds); // свернуть
+        let _ = a.update(Message::ToggleBounds); // collapse
         assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 0.0);
-        let _ = a.update(Message::ToggleBounds); // развернуть
+        let _ = a.update(Message::ToggleBounds); // expand
         let _ = a.update(Message::BoundsScrolled(800.0));
         // A reload keeps the last bounds and their table on screen, so the
         // table's scrollable (and its offset) stays as it was.

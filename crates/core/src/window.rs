@@ -1,16 +1,16 @@
-//! Ограниченное окно записей, которое UI держит в памяти.
+//! A bounded window of records that the UI keeps in memory.
 
 use std::collections::VecDeque;
 
 use crate::reader::Record;
 
-/// Максимум записей в окне по умолчанию.
+/// Default maximum number of records in the window.
 pub const MAX_RECORDS: usize = 5_000;
-/// Максимум байт в окне по умолчанию (по `Record::approx_bytes`).
+/// Default maximum number of bytes in the window (by `Record::approx_bytes`).
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// Очередь записей с ограничением по числу и по байтам. Старые вытесняются
-/// с головы; единственная запись остаётся, даже если она больше лимита.
+/// A queue of records limited by count and by bytes. The oldest are evicted
+/// from the head; a single record stays even if it exceeds the limit.
 #[derive(Debug)]
 pub struct Window {
     records: VecDeque<Record>,
@@ -29,7 +29,7 @@ impl Window {
         }
     }
 
-    /// Добавляет запись; возвращает, сколько старых записей вытеснено.
+    /// Appends a record; returns how many old records were evicted.
     pub fn push(&mut self, r: Record) -> usize {
         self.bytes += r.approx_bytes();
         self.records.push_back(r);

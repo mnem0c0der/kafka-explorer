@@ -167,7 +167,7 @@ impl ProfileForm {
             .iter()
             .any(|p| p.name == name && Some(p.name.as_str()) != original)
         {
-            return Err(format!("{} «{name}»", strings::NAME_TAKEN));
+            return Err(format!("{} \"{name}\"", strings::NAME_TAKEN));
         }
         let extra = parse_extra(&self.extra)?;
         let sasl = self.uses_sasl();
@@ -446,7 +446,7 @@ mod tests {
             Some("5000")
         );
         assert_eq!(p.extra.get("a.b").map(String::as_str), Some("c"));
-        f.extra = "без знака равно".into();
+        f.extra = "no equals sign".into();
         assert!(f.to_profile(&[]).is_err());
         f.extra = "group.id=x".into();
         assert!(f.to_profile(&[]).is_err());

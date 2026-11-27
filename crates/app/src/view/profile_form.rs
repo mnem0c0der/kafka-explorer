@@ -70,7 +70,7 @@ fn choose<'a, T: Clone + PartialEq + 'a>(
 pub fn view<'a>(app: &'a App, form: &'a ProfileForm) -> Element<'a, Message> {
     let title = match &form.original_name {
         None => strings::NEW_PROFILE_TITLE.to_string(),
-        Some(name) => format!("{} «{name}»", strings::EDIT_PROFILE_TITLE),
+        Some(name) => format!("{}: {name}", strings::EDIT_PROFILE_TITLE),
     };
     let mut fields = column![
         text(title).size(20),

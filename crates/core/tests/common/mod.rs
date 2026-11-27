@@ -1,5 +1,5 @@
-//! Общие помощники интеграционных тестов. Только здесь (и в `examples`)
-//! разрешены продюсер, `AdminClient` и фиксация смещений.
+//! Shared helpers of the integration tests. Only here (and in `examples`)
+//! are the producer, `AdminClient` and offset commits allowed.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ pub fn profile() -> Profile {
 pub async fn cluster() -> Cluster {
     Cluster::connect(&profile(), None)
         .await
-        .expect("брокер недоступен: запустите `docker compose up -d --wait`")
+        .expect("broker unavailable: run `docker compose up -d --wait`")
 }
 
 pub fn unique(prefix: &str) -> String {
@@ -70,9 +70,9 @@ pub async fn create_topic(name: &str, partitions: i32) {
     let opts = AdminOptions::new().request_timeout(Some(Duration::from_secs(10)));
     let results = admin.create_topics([&topic], &opts).await.unwrap();
     for r in results {
-        r.unwrap_or_else(|(t, e)| panic!("не удалось создать топик {t}: {e}"));
+        r.unwrap_or_else(|(t, e)| panic!("could not create topic {t}: {e}"));
     }
-    // Дождаться появления топика в метаданных.
+    // Wait for the topic to appear in the metadata.
     let name = name.to_string();
     tokio::task::spawn_blocking(move || {
         let c: BaseConsumer = base_config().create().unwrap();
@@ -88,7 +88,7 @@ pub async fn create_topic(name: &str, partitions: i32) {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("топик {name} не появился в метаданных");
+        panic!("topic {name} did not appear in the metadata");
     })
     .await
     .unwrap();
@@ -128,11 +128,11 @@ pub fn produce(
 pub fn flush() {
     producer()
         .flush(Duration::from_secs(10))
-        .expect("flush продюсера");
+        .expect("producer flush");
 }
 
-/// Пишет значения в партицию одной зафиксированной транзакцией: последним
-/// смещением партиции становится маркер фиксации, а не запись.
+/// Writes values to a partition in one committed transaction: the last
+/// offset of the partition becomes the commit marker, not a record.
 pub fn produce_transactional(topic: &str, partition: i32, values: &[&[u8]]) {
     let mut c = base_config();
     c.set("transactional.id", unique("tx"));
@@ -147,7 +147,7 @@ pub fn produce_transactional(topic: &str, partition: i32, values: &[&[u8]]) {
     p.commit_transaction(timeout).expect("commit_transaction");
 }
 
-/// Удаляет записи партиции ниже `before`: начало журнала сдвигается.
+/// Deletes the partition's records below `before`: the log start moves forward.
 pub async fn delete_records(topic: &str, partition: i32, before: i64) {
     let admin: AdminClient<DefaultClientContext> = base_config().create().unwrap();
     let mut tpl = TopicPartitionList::new();
@@ -159,12 +159,12 @@ pub async fn delete_records(topic: &str, partition: i32, before: i64) {
         .await
         .expect("delete_records");
     for e in result.elements() {
-        e.error().expect("delete_records партиции");
+        e.error().expect("partition delete_records");
     }
 }
 
-/// Топик с одной партицией и 100 сообщениями: `alpha-{i}` для чётных `i`,
-/// `BETA-{i}` для нечётных, время `base + 1000 * (i + 1)`. Возвращает `base`.
+/// A topic with one partition and 100 messages: `alpha-{i}` for even `i`,
+/// `BETA-{i}` for odd `i`, time `base + 1000 * (i + 1)`. Returns `base`.
 pub async fn seed_100(topic: &str) -> i64 {
     create_topic(topic, 1).await;
     let base = now_ms() - 200_000;
@@ -190,14 +190,14 @@ pub fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-/// Топик с одной партицией и тремя `shop.v1.Order` с `customer` = `user-1..3`.
+/// A topic with one partition and three `shop.v1.Order`s with `customer` = `user-1..3`.
 pub async fn seed_orders(topic: &str) {
     create_topic(topic, 1).await;
     let mut compiler = protox::Compiler::new([fixtures().join("proto")]).unwrap();
     compiler.include_imports(true);
     compiler
         .open_files(["shop/order.proto"])
-        .expect("компиляция fixtures/proto");
+        .expect("compiling fixtures/proto");
     let pool: DescriptorPool = compiler.descriptor_pool();
     let desc = pool.get_message_by_name("shop.v1.Order").unwrap();
     for i in 1..=3 {
@@ -228,11 +228,11 @@ pub fn commit(group: &str, topic: &str, offsets: &[(i32, i64)]) {
     consumer.commit(&tpl, CommitMode::Sync).expect("commit");
 }
 
-/// Следующее событие потока; паникует, если его нет дольше 10 с.
+/// The stream's next event; panics if there is none for over 10 s.
 pub async fn next<S: Stream<Item = ReadEvent> + Unpin>(stream: &mut S) -> Option<ReadEvent> {
     tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
-        .expect("нет события дольше 10 с")
+        .expect("no event for over 10 s")
 }
 
 /// As `next`, skipping `Progress`: for tests about records and the read's
@@ -247,8 +247,8 @@ pub async fn next_data<S: Stream<Item = ReadEvent> + Unpin>(stream: &mut S) -> O
     }
 }
 
-/// События до `PageEnd`, `Finished` или `Error` включительно (или до конца потока);
-/// общий таймаут 20 с.
+/// Events up to and including `PageEnd`, `Finished` or `Error` (or to the end of the stream);
+/// overall timeout 20 s.
 pub async fn collect<S: Stream<Item = ReadEvent> + Unpin>(mut stream: S) -> Vec<ReadEvent> {
     let run = async {
         let mut events = Vec::new();
@@ -266,10 +266,10 @@ pub async fn collect<S: Stream<Item = ReadEvent> + Unpin>(mut stream: S) -> Vec<
     };
     tokio::time::timeout(Duration::from_secs(20), run)
         .await
-        .expect("чтение не завершилось за 20 с")
+        .expect("read did not finish within 20 s")
 }
 
-/// Записи среди событий, по порядку.
+/// Records among the events, in order.
 pub fn records(events: &[ReadEvent]) -> Vec<&Record> {
     events
         .iter()

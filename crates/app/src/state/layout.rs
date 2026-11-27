@@ -15,7 +15,7 @@ pub const MIN_SIDEBAR_WIDTH: f32 = 200.0;
 /// and a little of the value column still fit.
 pub const MIN_RIGHT_WIDTH: f32 = 480.0;
 /// What the reading controls take besides the filter field and the start
-/// field (start list, «Партиция» and its list, «Следить», three buttons, the
+/// field (start list, "Partition" and its list, "Follow", three buttons, the
 /// spacing between them and the panel's padding), measured on captures.
 pub const READ_CONTROLS_WIDTH: f32 = 600.0;
 /// Narrowest the filter field may get in the controls' line; below it the
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn filter_moves_to_its_own_line_when_the_right_side_is_narrow() {
         let mut a = app_with(vec![plain("local")]);
-        // Default layout, «Последние N» (an 80 px field plus spacing): one line.
+        // Default layout, "Last N" (an 80 px field plus spacing): one line.
         assert!(filter_fits_in_line(a.right_width(), 88.0));
         // The widest start field (time) does not fit at the default width.
         assert!(!filter_fits_in_line(a.right_width(), 198.0));

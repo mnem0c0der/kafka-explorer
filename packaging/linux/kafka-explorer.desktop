@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Kafka Explorer
+Comment=Read-only desktop viewer for Apache Kafka
+Exec=kafka-explorer
+Icon=kafka-explorer
+Terminal=false
+Categories=Development;Utility;
