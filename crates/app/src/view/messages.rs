@@ -27,6 +27,8 @@ const KEY_CHARS: usize = 64;
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_SIZE: f32 = 12.0;
 const COL_SPACING: f32 = 8.0;
+/// Space between the message table's outline and its header and rows.
+const TABLE_OUTLINE_PADDING: f32 = 4.0;
 /// Height of the message table's header; its separators take all of it.
 const HEADER_H: f32 = 26.0;
 /// Width the table's scrollbar takes beside the rows; the header leaves it free.
@@ -480,7 +482,11 @@ fn table(r: &Reading, widths: [f32; COLUMNS]) -> Element<'_, Message> {
         // The height is known only at layout; rows are built for it there.
         responsive(move |size| rows(r, widths, size.height)).into()
     };
-    column![header_row(widths), body]
+    // The same thin outline as the lists; the padding keeps the header's
+    // square corners and the scrollbar clear of its rounded ones.
+    container(column![header_row(widths), body].height(Length::Fill))
+        .padding(TABLE_OUTLINE_PADDING)
+        .style(view::list_outline)
         .height(Length::Fill)
         .into()
 }

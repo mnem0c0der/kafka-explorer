@@ -28,8 +28,9 @@ pub const MIN_VALUE_WIDTH: f32 = 120.0;
 /// The gap between two columns; its separator is grabbed there.
 pub const COLUMN_GAP: f32 = 8.0;
 /// What the right side spends around the columns: its padding (8 + 8), the
-/// row's padding (6 + 6) and the scrollbar (12).
-pub const TABLE_CHROME: f32 = 16.0 + 12.0 + 12.0;
+/// table's outline with its padding ((1 + 4) * 2), the row's padding (6 + 6)
+/// and the scrollbar (12).
+pub const TABLE_CHROME: f32 = 16.0 + 10.0 + 12.0 + 12.0;
 
 /// A separator held in the table's header.
 #[derive(Debug, Clone, Copy, PartialEq)]
