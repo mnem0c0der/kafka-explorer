@@ -119,6 +119,9 @@ pub const ROWS_IN_WINDOW: &str = "строк в окне:";
 pub const EVICTED: &str = "вытеснено";
 /// The heading of the partitions block: the partition count and the
 /// messages between their first and last offsets.
+/// The partitions line of a topic whose bounds are not loaded yet.
+pub const PARTITIONS_SUMMARY_PENDING: &str = "Партиций: …  ·  сообщений: …";
+
 pub fn partitions_summary(count: usize, messages: u64) -> String {
     format!(
         "Партиций: {}  ·  сообщений: {}",

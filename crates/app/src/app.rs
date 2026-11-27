@@ -137,6 +137,8 @@ pub enum Message {
     BoundsLoaded(u64, Result<Vec<PartitionBounds>, Error>),
     RefreshBounds,
     CancelBounds,
+    /// The bounds load with this id is still running after a short while.
+    BoundsSlow(u64),
     /// Shows or hides the table of partition bounds.
     ToggleBounds,
     /// The partitions table's vertical offset.
@@ -257,6 +259,7 @@ impl fmt::Debug for Message {
             }
             Message::RefreshBounds => f.write_str("RefreshBounds"),
             Message::CancelBounds => f.write_str("CancelBounds"),
+            Message::BoundsSlow(id) => f.debug_tuple("BoundsSlow").field(id).finish(),
             Message::ToggleBounds => f.write_str("ToggleBounds"),
             Message::BoundsScrolled(y) => f.debug_tuple("BoundsScrolled").field(y).finish(),
             Message::ReadField(v) => f.debug_tuple("ReadField").field(v).finish(),
@@ -308,6 +311,7 @@ impl Message {
                 | Message::ProtoDirPicked(_)
                 | Message::SchemasLoaded(..)
                 | Message::BoundsLoaded(..)
+                | Message::BoundsSlow(_)
                 | Message::BoundsScrolled(_)
                 | Message::ReadEvents(..)
                 | Message::TableScrolled(..)
@@ -570,6 +574,10 @@ impl App {
                 Task::none()
             }
             Message::RefreshBounds => self.load_bounds(),
+            Message::BoundsSlow(id) => {
+                self.bounds_slow(id);
+                Task::none()
+            }
             Message::CancelBounds => {
                 self.cancel_bounds();
                 Task::none()

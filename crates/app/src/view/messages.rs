@@ -279,70 +279,103 @@ fn status_line(r: &Reading) -> Element<'_, Message> {
 /// The partitions block: a heading with the partition count and the total
 /// messages that opens a table of every partition's first and last offset.
 /// The loading, not-loaded and failed states take the heading's place.
+/// Height of the partitions line in every state, so a reload or a state
+/// change never moves the table below it.
+const BOUNDS_LINE_H: f32 = 24.0;
+
 fn partitions_block(r: &Reading) -> Element<'_, Message> {
-    let with_button = |line: Element<'static, Message>, label: &'static str, on_press: Message| {
-        row![
-            line,
-            button(text(label).size(SMALL_SIZE))
-                .on_press(on_press)
-                .style(crate::view::action)
-                .padding([0, 6]),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
+    let line = |content: Element<'static, Message>| -> Element<'static, Message> {
+        container(content)
+            .height(BOUNDS_LINE_H)
+            .align_y(Alignment::Center)
+            .into()
     };
-    let note = |line: &'static str| text(line).size(SMALL_SIZE).style(text::secondary).into();
-    let bounds = match &r.bounds {
+    let small_button = |label: &'static str, on_press: Message| {
+        button(text(label).size(SMALL_SIZE))
+            .on_press(on_press)
+            .style(crate::view::action)
+            .padding([0, 6])
+    };
+    let note = |line: &'static str| text(line).size(SMALL_SIZE).style(text::secondary);
+    // While a reload runs the last bounds stay on screen; only a slow load
+    // adds «Загрузка…» and «Отмена» at the end of the same line.
+    let shown: Option<&[PartitionBounds]> = match &r.bounds {
         Load::Idle => {
-            return with_button(
-                note(strings::NOT_LOADED),
-                strings::REFRESH,
-                Message::RefreshBounds,
-            );
-        }
-        Load::Loading => {
-            return with_button(
-                note(strings::LOADING),
-                strings::CANCEL,
-                Message::CancelBounds,
+            return line(
+                row![
+                    note(strings::NOT_LOADED),
+                    small_button(strings::REFRESH, Message::RefreshBounds)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
             );
         }
         Load::Failed(e) => {
             // A long error wraps in the space the retry button leaves.
-            return with_button(
+            return row![
                 text(e.clone())
                     .size(SMALL_SIZE)
                     .style(text::danger)
-                    .width(Length::Fill)
-                    .into(),
-                strings::RETRY,
-                Message::RefreshBounds,
-            );
+                    .width(Length::Fill),
+                small_button(strings::RETRY, Message::RefreshBounds),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into();
         }
-        Load::Ready(bounds) => bounds,
+        Load::Loading => r.bounds_last.as_deref(),
+        Load::Ready(bounds) => Some(bounds),
     };
-    let (count, messages) = bounds_summary(bounds);
-    let mark = if r.bounds_open { "▾" } else { "▸" };
+    let summary = match shown {
+        Some(bounds) => {
+            let (count, messages) = bounds_summary(bounds);
+            text(strings::partitions_summary(count, messages))
+        }
+        // A new topic: the numbers fill in where the dots are.
+        None => text(strings::PARTITIONS_SUMMARY_PENDING).style(text::secondary),
+    };
+    let mark = if r.bounds_open && shown.is_some() {
+        "▾"
+    } else {
+        "▸"
+    };
     let heading = button(
         row![
             text(mark).size(TEXT_SIZE).style(text::secondary),
-            text(strings::partitions_summary(count, messages))
-                .size(SMALL_SIZE)
-                .wrapping(Wrapping::None),
+            summary.size(SMALL_SIZE).wrapping(Wrapping::None),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
     )
-    .on_press(Message::ToggleBounds)
+    .on_press_maybe(shown.is_some().then_some(Message::ToggleBounds))
     .style(button::text)
     .padding([2, 4]);
-    if !r.bounds_open {
-        return heading.into();
-    }
-    column![heading, bounds_header_row(), bounds_rows(r, bounds)]
-        .spacing(2)
+    // The slot after the summary always exists, so the line's widgets keep
+    // their places whether the loading note is there or not.
+    let loading: Element<'_, Message> = if r.bounds == Load::Loading && r.bounds_slow {
+        row![
+            note(strings::LOADING),
+            small_button(strings::CANCEL, Message::CancelBounds)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
         .into()
+    } else {
+        space().into()
+    };
+    let top = line(
+        row![heading, loading]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+    );
+    match shown {
+        Some(bounds) if r.bounds_open => column![top, bounds_header_row(), bounds_rows(r, bounds)]
+            .spacing(2)
+            .into(),
+        _ => top,
+    }
 }
 
 fn bounds_header_row<'a>() -> Element<'a, Message> {

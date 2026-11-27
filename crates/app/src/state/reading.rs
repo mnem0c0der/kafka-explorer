@@ -71,12 +71,22 @@ pub enum ReadField {
     Follow(bool),
 }
 
+/// How long a bounds load may take before «Загрузка…» and «Отмена» show:
+/// shorter loads only change the numbers, without a flash of the loading line.
+pub const BOUNDS_SLOW_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub struct Reading {
     pub profile: String,
     pub topic: String,
     pub bounds: Load<Vec<PartitionBounds>>,
     /// Id of the bounds load whose result is awaited; any other is stale.
     pub bounds_request: u64,
+    /// The bounds of the last finished load, shown while a reload runs so
+    /// the summary and the table do not flash; `None` for a new topic.
+    pub bounds_last: Option<Vec<PartitionBounds>>,
+    /// The running load has taken longer than `BOUNDS_SLOW_AFTER`: only then
+    /// do «Загрузка…» and «Отмена» appear beside the summary.
+    pub bounds_slow: bool,
     /// The partitions table under the bounds summary is shown.
     pub bounds_open: bool,
     /// Vertical offset of the partitions table, for `visible_range`.
@@ -129,6 +139,8 @@ impl Reading {
             topic: topic.to_string(),
             bounds: Load::Idle,
             bounds_request: 0,
+            bounds_last: None,
+            bounds_slow: false,
             bounds_open: false,
             bounds_scroll_y: 0.0,
             start: StartChoice::LastN,
@@ -482,10 +494,17 @@ impl App {
         let Some(reading) = &mut self.reading else {
             return Task::none();
         };
-        reading.bounds = Load::Loading;
+        // The last bounds stay on screen (summary and table) until the new
+        // ones arrive; without any, the summary waits with placeholders.
+        if let Load::Ready(last) = std::mem::replace(&mut reading.bounds, Load::Loading) {
+            reading.bounds_last = Some(last);
+        }
+        if reading.bounds_last.is_none() {
+            // No table is shown while there is nothing to show in it.
+            reading.bounds_scroll_y = 0.0;
+        }
         reading.bounds_request = id;
-        // The loading line replaces the table: it comes back at the top.
-        reading.bounds_scroll_y = 0.0;
+        reading.bounds_slow = false;
         let topic = reading.topic.clone();
         let (task, handle) = Task::perform(
             async move { cluster.partition_bounds(&topic).await },
@@ -493,7 +512,25 @@ impl App {
         )
         .abortable();
         self.bounds_task = Some(handle);
-        task
+        // A quick load never shows a loading line; a slow one does, so it
+        // can be cancelled.
+        // The timer is created when the task runs, not here: `update` runs
+        // outside the async runtime.
+        let slow = Task::perform(
+            async { tokio::time::sleep(BOUNDS_SLOW_AFTER).await },
+            move |()| Message::BoundsSlow(id),
+        );
+        Task::batch([task, slow])
+    }
+
+    /// The load `id` is still running after `BOUNDS_SLOW_AFTER`.
+    pub(crate) fn bounds_slow(&mut self, id: u64) {
+        if let Some(r) = &mut self.reading
+            && r.bounds_request == id
+            && r.bounds == Load::Loading
+        {
+            r.bounds_slow = true;
+        }
     }
 
     /// Stops loading the bounds; they show as not loaded, with «Обновить».
@@ -513,6 +550,9 @@ impl App {
         if let Some(r) = &mut self.reading {
             r.bounds_request = id;
             r.bounds = Load::Idle;
+            r.bounds_slow = false;
+            // «Не загружено» replaces the summary and the table.
+            r.bounds_scroll_y = 0.0;
         }
     }
 
@@ -528,6 +568,7 @@ impl App {
             && r.bounds == Load::Loading
         {
             self.bounds_task = None;
+            r.bounds_slow = false;
             r.bounds = match result {
                 Ok(b) => Load::Ready(b),
                 Err(e) => Load::Failed(e.to_string()),
@@ -1015,12 +1056,79 @@ mod tests {
         assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 0.0);
         let _ = a.update(Message::ToggleBounds); // развернуть
         let _ = a.update(Message::BoundsScrolled(800.0));
-        let _ = a.update(Message::ReadStart); // перезагрузка границ
+        // A reload keeps the last bounds and their table on screen, so the
+        // table's scrollable (and its offset) stays as it was.
+        let _ = a.update(Message::ReadStart);
         let r = a.reading.as_ref().unwrap();
-        assert_eq!((r.bounds_scroll_y, r.bounds_open), (0.0, true));
-        let _ = a.update(Message::BoundsScrolled(800.0));
+        assert_eq!((r.bounds_scroll_y, r.bounds_open), (800.0, true));
         let _ = a.update(Message::RefreshBounds);
-        assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 0.0);
+        assert_eq!(a.reading.as_ref().unwrap().bounds_scroll_y, 800.0);
+    }
+
+    fn one_partition(high: i64) -> Vec<PartitionBounds> {
+        vec![PartitionBounds {
+            partition: 0,
+            low: 0,
+            high,
+        }]
+    }
+
+    #[test]
+    fn a_reload_keeps_the_last_bounds_on_screen() {
+        use crate::app::Message;
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "t".into()));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!((&r.bounds, r.bounds_last.is_none()), (&Load::Loading, true));
+        let id = r.bounds_request;
+        let _ = a.update(Message::BoundsLoaded(id, Ok(one_partition(10))));
+        let _ = a.update(Message::ReadStart);
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(r.bounds, Load::Loading);
+        assert_eq!(r.bounds_last, Some(one_partition(10)));
+        let id = r.bounds_request;
+        let _ = a.update(Message::BoundsLoaded(id, Ok(one_partition(12))));
+        assert_eq!(
+            a.reading.as_ref().unwrap().bounds,
+            Load::Ready(one_partition(12))
+        );
+    }
+
+    #[test]
+    fn the_loading_line_appears_only_for_a_slow_load() {
+        use crate::app::Message;
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "t".into()));
+        let first = a.reading.as_ref().unwrap().bounds_request;
+        let _ = a.update(Message::BoundsLoaded(first, Ok(one_partition(10))));
+        let _ = a.update(Message::RefreshBounds);
+        let id = a.reading.as_ref().unwrap().bounds_request;
+        assert!(!a.reading.as_ref().unwrap().bounds_slow);
+        let _ = a.update(Message::BoundsSlow(first)); // an earlier load's timer
+        assert!(!a.reading.as_ref().unwrap().bounds_slow);
+        let _ = a.update(Message::BoundsSlow(id));
+        assert!(a.reading.as_ref().unwrap().bounds_slow);
+        let _ = a.update(Message::BoundsLoaded(id, Ok(one_partition(11))));
+        assert!(!a.reading.as_ref().unwrap().bounds_slow);
+        let _ = a.update(Message::BoundsSlow(id)); // too late: already loaded
+        assert!(!a.reading.as_ref().unwrap().bounds_slow);
+        let _ = a.update(Message::RefreshBounds);
+        let id = a.reading.as_ref().unwrap().bounds_request;
+        let _ = a.update(Message::BoundsSlow(id));
+        let _ = a.update(Message::CancelBounds);
+        assert!(!a.reading.as_ref().unwrap().bounds_slow);
+    }
+
+    #[test]
+    fn another_topic_starts_without_the_last_bounds() {
+        use crate::app::Message;
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "a".into()));
+        let id = a.reading.as_ref().unwrap().bounds_request;
+        let _ = a.update(Message::BoundsLoaded(id, Ok(one_partition(10))));
+        let _ = a.update(Message::SelectTopic("local".into(), "b".into()));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!((&r.bounds, r.bounds_last.is_none()), (&Load::Loading, true));
     }
 
     #[test]
