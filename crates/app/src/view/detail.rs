@@ -57,7 +57,16 @@ pub fn view(r: &Reading) -> Element<'_, Message> {
         body = body.push(mode_bar(r));
     }
     if let (DetailMode::Tree, Some(tree)) = (r.detail_mode(), &r.tree) {
-        return body.push(view::tree::view(tree, r.tree_scroll_y)).into();
+        // The same thin outline as the lists; the padding keeps the rows and
+        // the scrollbar clear of its rounded corners.
+        return body
+            .push(
+                container(view::tree::view(tree, r.tree_scroll_y))
+                    .padding(4)
+                    .style(view::list_outline)
+                    .height(Length::Fill),
+            )
+            .into();
     }
     if r.tab == DetailTab::Headers {
         if record.headers.is_empty() {
@@ -77,7 +86,8 @@ pub fn view(r: &Reading) -> Element<'_, Message> {
         .on_action(Message::DetailAction)
         .font(Font::MONOSPACE)
         .size(TEXT_SIZE)
-        .height(Length::Fill);
+        .height(Length::Fill)
+        .style(view::detail_editor);
     let editor: Element<'_, Message> =
         if r.tab == DetailTab::Value && matches!(record.value, Decoded::Json(_)) {
             editor

@@ -8,7 +8,7 @@ pub mod profile_form;
 pub mod sidebar;
 pub mod tree;
 
-use iced::widget::{button, container, mouse_area, rule, text};
+use iced::widget::{button, container, mouse_area, rule, text, text_editor};
 use iced::{Element, Length, Theme, mouse};
 
 use crate::app::Message;
@@ -25,6 +25,21 @@ pub fn list_outline(theme: &Theme) -> container::Style {
         },
         ..container::Style::default()
     }
+}
+
+/// The message text in the detail view: the same thin rounded outline as the
+/// lists, also under the mouse; focused (the cursor in it, e.g. to select and
+/// copy), the theme's primary colour as Iced draws it.
+pub fn detail_editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let mut style = text_editor::default(theme, status);
+    style.border.radius = 5.0.into();
+    if matches!(
+        status,
+        text_editor::Status::Active | text_editor::Status::Hovered
+    ) {
+        style.border.color = theme.extended_palette().background.weak.color;
+    }
+    style
 }
 
 /// The line between the left column and the right side, with a grab area a
