@@ -35,7 +35,7 @@ pub fn view(r: &Reading) -> Element<'_, Message> {
         tab(strings::TAB_HEADERS, DetailTab::Headers),
         button(text(strings::COPY_ALL).size(TEXT_SIZE))
             .on_press(Message::CopyDetail)
-            .style(button::secondary),
+            .style(crate::view::action),
         space::horizontal(),
         text(format!(
             "{} {} · {} {} · {}",
@@ -133,12 +133,12 @@ fn pager_bar(r: &Reading) -> Element<'_, Message> {
     row![
         button(text(strings::PAGE_PREV).size(TEXT_SIZE))
             .on_press_maybe(index.checked_sub(1).map(Message::DetailPage))
-            .style(button::secondary)
+            .style(crate::view::action)
             .padding([2, 10]),
         text(strings::page_number(index + 1)).size(TEXT_SIZE),
         button(text(strings::PAGE_NEXT).size(TEXT_SIZE))
             .on_press_maybe(r.page_has_more.then_some(Message::DetailPage(index + 1)))
-            .style(button::secondary)
+            .style(crate::view::action)
             .padding([2, 10]),
     ]
     .spacing(10)

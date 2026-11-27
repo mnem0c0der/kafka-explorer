@@ -85,7 +85,7 @@ fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<
             .style(button::text),
         button(text(label).size(ROW_TEXT_SIZE))
             .on_press(action)
-            .style(button::secondary)
+            .style(crate::view::action)
     ]
     .spacing(4)
     .align_y(Alignment::Center);
@@ -135,7 +135,7 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
         .text_size(ROW_TEXT_SIZE);
     let refresh = button(text(strings::REFRESH).size(ROW_TEXT_SIZE))
         .on_press(Message::Refresh(name.to_string()))
-        .style(button::secondary);
+        .style(crate::view::action);
 
     let selected_topic = match &app.selection {
         Selection::Topic { profile, topic } if profile == name => Some(topic.as_str()),
@@ -238,7 +238,7 @@ fn list_or_status<'a, T>(
             text(strings::LOADING).size(ROW_TEXT_SIZE),
             button(text(strings::CANCEL).size(ROW_TEXT_SIZE))
                 .on_press(cancel)
-                .style(button::secondary)
+                .style(crate::view::action)
                 .padding([0, 6]),
         ]
         .spacing(6)
@@ -358,7 +358,7 @@ fn footer(app: &App) -> Element<'_, Message> {
     let small = |label: &'static str, message: Message| {
         button(text(label).size(ROW_TEXT_SIZE))
             .on_press(message)
-            .style(button::secondary)
+            .style(crate::view::action)
     };
     let dirs: Element<'_, Message> = if app.settings.proto_dirs.is_empty() {
         text(strings::NO_PROTO_DIRS)
@@ -416,7 +416,7 @@ fn schema_status(app: &App) -> Element<'_, Message> {
             .style(text::secondary),
         button(text(strings::CANCEL).size(ROW_TEXT_SIZE))
             .on_press(Message::CancelSchemas)
-            .style(button::secondary)
+            .style(crate::view::action)
             .padding([0, 6]),
     ]
     .spacing(6)

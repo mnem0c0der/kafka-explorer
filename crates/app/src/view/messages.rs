@@ -209,7 +209,7 @@ fn controls(r: &Reading, right_width: f32) -> Element<'_, Message> {
         follow.into(),
         small(strings::READ).on_press(Message::ReadStart).into(),
         small(strings::MORE)
-            .style(button::secondary)
+            .style(crate::view::action)
             .on_press_maybe(r.can_more().then_some(Message::ReadMore))
             .into(),
         small(strings::STOP)
@@ -285,7 +285,7 @@ fn partitions_block(r: &Reading) -> Element<'_, Message> {
             line,
             button(text(label).size(SMALL_SIZE))
                 .on_press(on_press)
-                .style(button::secondary)
+                .style(crate::view::action)
                 .padding([0, 6]),
         ]
         .spacing(6)

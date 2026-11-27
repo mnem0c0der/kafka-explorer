@@ -63,7 +63,7 @@ fn status<'a>(line: &'a str, label: &'a str, on_press: Message) -> Element<'a, M
             text(line).style(text::secondary),
             button(text(label))
                 .on_press(on_press)
-                .style(button::secondary),
+                .style(crate::view::action),
         ]
         .spacing(8)
         .align_x(Alignment::Center),

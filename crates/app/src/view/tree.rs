@@ -81,7 +81,7 @@ fn tree_row(r: &TreeRow) -> Element<'_, Message> {
     if let RowKind::More { hidden } = r.kind {
         let more = button(text(strings::tree_more(hidden)).size(TEXT_SIZE - 1.0))
             .on_press(Message::TreeShowMore(r.id))
-            .style(button::secondary)
+            .style(crate::view::action)
             .padding([1, 8]);
         return fixed(line.push(more));
     }

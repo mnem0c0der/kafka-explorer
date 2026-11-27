@@ -51,6 +51,14 @@ pub fn error_bar(message: &str) -> Element<'_, Message> {
         .into()
 }
 
+/// An action button: the theme's primary colour (the blue of «Читать») while it
+/// can be pressed, the neutral disabled look when it cannot. Tabs and switches
+/// keep primary for the chosen option and secondary for the others, «Стоп»
+/// stays red, and link-like text buttons stay plain.
+pub fn action(theme: &Theme, status: button::Status) -> button::Style {
+    neutral_when_disabled(button::primary)(theme, status)
+}
+
 /// `style` while the button can be pressed; disabled, the theme's disabled
 /// secondary look. Iced dims a disabled button by halving the alpha of its
 /// colours, which leaves a red or blue button saturated on a dark background

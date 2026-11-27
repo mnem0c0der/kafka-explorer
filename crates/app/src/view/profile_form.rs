@@ -170,11 +170,11 @@ fn buttons<'a>(app: &'a App, form: &'a ProfileForm) -> Element<'a, Message> {
     let mut buttons = row![
         button(text(strings::TEST_CONNECTION))
             .on_press_maybe((!testing).then_some(Message::FormTest))
-            .style(button::secondary),
+            .style(crate::view::action),
         button(text(strings::SAVE)).on_press(Message::FormSave),
         button(text(strings::CANCEL))
             .on_press(Message::FormCancel)
-            .style(button::secondary),
+            .style(crate::view::action),
         space::horizontal(),
     ]
     .spacing(8)
@@ -188,7 +188,7 @@ fn buttons<'a>(app: &'a App, form: &'a ProfileForm) -> Element<'a, Message> {
         } else {
             button(text(strings::DELETE_PROFILE))
                 .on_press(Message::ArmDelete(name.clone()))
-                .style(button::secondary)
+                .style(crate::view::action)
         });
     }
     buttons.into()
@@ -203,7 +203,7 @@ fn test_result(test: &Load<()>) -> Option<Element<'_, Message>> {
                     text(strings::TESTING).size(LABEL_SIZE),
                     button(text(strings::CANCEL).size(LABEL_SIZE))
                         .on_press(Message::FormTestCancel)
-                        .style(button::secondary)
+                        .style(crate::view::action)
                         .padding([2, 8]),
                 ]
                 .spacing(8)
