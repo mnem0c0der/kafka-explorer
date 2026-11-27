@@ -300,6 +300,9 @@ impl Reader {
         let mut last_message = Instant::now();
         // Последняя нефатальная ошибка: попадает в текст таймаута.
         let mut last_error: Option<KafkaError> = None;
+        // Счётчик просмотренных, о котором приложение уже знает: в режиме
+        // слежения новые числа уходят, как только поток затихает.
+        let mut reported: u64 = 0;
         loop {
             if !caught_up {
                 let scan = &self.scan;
@@ -310,6 +313,9 @@ impl Reader {
                             matched: scan.matched,
                         });
                     }
+                    // Числа к моменту «догнали»: страниц и их концов больше не будет.
+                    send(tx, scan.progress())?;
+                    reported = scan.scanned;
                     send(tx, ReadEvent::CaughtUp)?;
                     caught_up = true;
                     continue;
@@ -323,6 +329,11 @@ impl Reader {
             }
             match self.consumer.poll(POLL_INTERVAL) {
                 None => {
+                    // Слежение: после новых сообщений поток затих — отдать числа.
+                    if caught_up && self.scan.scanned != reported {
+                        send(tx, self.scan.progress())?;
+                        reported = self.scan.scanned;
+                    }
                     if !caught_up && last_message.elapsed() >= OP_TIMEOUT {
                         let mut detail = text::no_messages_for(OP_TIMEOUT.as_secs());
                         if let Some(e) = &last_error {
@@ -369,13 +380,8 @@ impl Reader {
                         return Ok(ReadEvent::Error(e.into()));
                     }
                     if self.scan.scanned % PROGRESS_EVERY == 0 {
-                        send(
-                            tx,
-                            ReadEvent::Progress {
-                                scanned: self.scan.scanned,
-                                matched: self.scan.matched,
-                            },
-                        )?;
+                        send(tx, self.scan.progress())?;
+                        reported = self.scan.scanned;
                     }
                 }
             }
@@ -503,6 +509,13 @@ impl Scan {
             }),
             finished,
         })
+    }
+
+    fn progress(&self) -> ReadEvent {
+        ReadEvent::Progress {
+            scanned: self.scanned,
+            matched: self.matched,
+        }
     }
 
     fn page_end(&self) -> ReadEvent {

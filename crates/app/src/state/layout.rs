@@ -78,10 +78,11 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let resize = window::resize_events()
             .map(|(_id, size)| Message::WindowResized(size.width, size.height));
+        let follow = self.follow_subscription();
         if self.sidebar_drag {
-            Subscription::batch([resize, event::listen_with(drag_event)])
+            Subscription::batch([resize, follow, event::listen_with(drag_event)])
         } else {
-            resize
+            Subscription::batch([resize, follow])
         }
     }
 

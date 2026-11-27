@@ -235,6 +235,18 @@ pub async fn next<S: Stream<Item = ReadEvent> + Unpin>(stream: &mut S) -> Option
         .expect("нет события дольше 10 с")
 }
 
+/// As `next`, skipping `Progress`: for tests about records and the read's
+/// stages, where counts may come in between (in follow mode they are sent
+/// before `CaughtUp` and whenever the stream goes quiet).
+pub async fn next_data<S: Stream<Item = ReadEvent> + Unpin>(stream: &mut S) -> Option<ReadEvent> {
+    loop {
+        match next(stream).await {
+            Some(ReadEvent::Progress { .. }) => continue,
+            other => return other,
+        }
+    }
+}
+
 /// События до `PageEnd`, `Finished` или `Error` включительно (или до конца потока);
 /// общий таймаут 20 с.
 pub async fn collect<S: Stream<Item = ReadEvent> + Unpin>(mut stream: S) -> Vec<ReadEvent> {

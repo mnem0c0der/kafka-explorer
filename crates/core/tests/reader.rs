@@ -294,11 +294,11 @@ async fn follow_delivers_new_messages_after_catch_up() {
     req.start = StartAt::LastN(1);
     req.follow = true;
     let mut s = cluster().await.read(req, Decoder::Auto);
-    assert!(matches!(next(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 99));
-    assert_eq!(next(&mut s).await, Some(ReadEvent::CaughtUp));
+    assert!(matches!(next_data(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 99));
+    assert_eq!(next_data(&mut s).await, Some(ReadEvent::CaughtUp));
     produce(&t, 0, None, Some(b"fresh"), None);
     flush();
-    assert!(matches!(next(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 100));
+    assert!(matches!(next_data(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 100));
 }
 
 #[tokio::test]
@@ -566,14 +566,56 @@ async fn dead_bootstrap_entry_does_not_end_follow() {
     req.start = StartAt::LastN(1);
     req.follow = true;
     let mut s = c.read(req, Decoder::Auto);
-    assert!(matches!(next(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 99));
-    assert_eq!(next(&mut s).await, Some(ReadEvent::CaughtUp));
+    assert!(matches!(next_data(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 99));
+    assert_eq!(next_data(&mut s).await, Some(ReadEvent::CaughtUp));
     // Дать мёртвому адресу время сообщить об ошибке соединения.
     tokio::time::sleep(Duration::from_secs(2)).await;
     produce(&t, 0, None, Some(b"fresh"), None);
     flush();
     assert!(
-        matches!(next(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 100),
+        matches!(next_data(&mut s).await, Some(ReadEvent::Record(r)) if r.offset == 100),
         "свежее сообщение после CaughtUp"
     );
+}
+
+/// In follow mode the counts reach the app without waiting for a page end or
+/// for `PROGRESS_EVERY` messages: right before `CaughtUp`, and after new
+/// messages as soon as the stream goes quiet.
+#[tokio::test]
+async fn follow_reports_counts_when_the_stream_goes_quiet() {
+    let t = unique("followcount");
+    seed_100(&t).await;
+    let mut req = ReadRequest::new(&t);
+    req.start = StartAt::LastN(2);
+    req.follow = true;
+    let mut s = cluster().await.read(req, Decoder::Auto);
+    let mut before_caught_up = Vec::new();
+    loop {
+        let e = next(&mut s).await.expect("stream ended");
+        if e == ReadEvent::CaughtUp {
+            break;
+        }
+        before_caught_up.push(e);
+    }
+    assert_eq!(
+        before_caught_up.last(),
+        Some(&ReadEvent::Progress {
+            scanned: 2,
+            matched: 2
+        }),
+        "{before_caught_up:?}"
+    );
+    produce(&t, 0, None, Some(b"a"), None);
+    produce(&t, 0, None, Some(b"b"), None);
+    flush();
+    loop {
+        match next(&mut s).await.expect("stream ended") {
+            ReadEvent::Progress {
+                scanned: 4,
+                matched: 4,
+            } => break,
+            ReadEvent::Record(_) | ReadEvent::Progress { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
 }

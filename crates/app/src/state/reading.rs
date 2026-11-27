@@ -117,6 +117,13 @@ pub struct Reading {
     pub page_base: (u64, u64),
     /// Vertical offset of the message table, for `visible_range`.
     pub scroll_y: f32,
+    /// In follow mode the table keeps the newest rows in view (like `tail -f`):
+    /// set when the read catches up and whenever the user scrolls to the end,
+    /// cleared when they scroll up to read something.
+    pub follow_tail: bool,
+    /// Records arrived while following since the bounds were last loaded; the
+    /// next `FollowTick` reloads them.
+    pub bounds_stale: bool,
     /// The detail view's text page for the selected record and tab (read-only
     /// editor); empty while the tree is shown.
     pub detail: text_editor::Content,
@@ -143,6 +150,8 @@ impl Reading {
             bounds_slow: false,
             bounds_open: false,
             bounds_scroll_y: 0.0,
+            follow_tail: false,
+            bounds_stale: false,
             start: StartChoice::LastN,
             last_n: DEFAULT_LAST_N.to_string(),
             offset: String::new(),
@@ -305,6 +314,8 @@ impl Reading {
         self.selected = None;
         self.next = None;
         self.active = None;
+        self.follow_tail = false;
+        self.bounds_stale = false;
         (self.scanned, self.matched, self.evicted) = (0, 0, 0);
         self.page_base = (0, 0);
         self.scroll_y = 0.0;
@@ -350,6 +361,18 @@ where
         }
         Some((batch, Some(events)))
     })
+}
+
+/// How often, while following, the partition bounds are reloaded (only after
+/// new records): the summary's counts then grow with the topic.
+pub const FOLLOW_BOUNDS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Scrolls the message table to its last row (its offset lives in the widget).
+fn snap_table_to_end() -> Task<Message> {
+    iced::widget::operation::snap_to(
+        crate::view::messages::TABLE_ID,
+        iced::widget::operation::RelativeOffset::END,
+    )
 }
 
 /// Scrolls the message table back to the first row (its offset lives in the widget).
@@ -682,16 +705,77 @@ impl App {
         }
     }
 
-    pub(crate) fn read_events(&mut self, run_id: u64, events: Vec<ReadEvent>) {
+    pub(crate) fn read_events(&mut self, run_id: u64, events: Vec<ReadEvent>) -> Task<Message> {
         let Some(r) = &mut self.reading else {
-            return;
+            return Task::none();
         };
+        let was_following = r.status == ReadStatus::Following;
+        let rows_before = (r.window.len(), r.evicted);
         for event in events {
             r.apply(run_id, event);
         }
         if run_id == r.run_id && !r.is_reading() {
             // The stream has ended on its own.
             self.read_handle = None;
+        }
+        if r.status != ReadStatus::Following {
+            return Task::none();
+        }
+        let caught_up_now = !was_following;
+        if caught_up_now {
+            r.follow_tail = true;
+        }
+        let added = (r.window.len(), r.evicted) != rows_before;
+        // Rows read before catching up are within the bounds loaded at the
+        // read's start; only later ones make them out of date.
+        if added && was_following {
+            r.bounds_stale = true;
+        }
+        if r.follow_tail && (added || caught_up_now) {
+            // Past the end: the view clamps it to the last screenful, and the
+            // widget is moved there too.
+            r.scroll_y = r.window.len() as f32 * crate::virtual_list::ROW_HEIGHT;
+            return snap_table_to_end();
+        }
+        Task::none()
+    }
+
+    /// The table was scrolled to `y` in a viewport `height` high. While
+    /// following, being at the end (within half a row) keeps the newest rows
+    /// in view; anywhere else, new rows no longer pull the table along.
+    pub(crate) fn table_scrolled(&mut self, y: f32, height: f32) {
+        if let Some(r) = &mut self.reading {
+            r.scroll_y = y;
+            if r.status == ReadStatus::Following {
+                let content = r.window.len() as f32 * crate::virtual_list::ROW_HEIGHT;
+                r.follow_tail = y + height >= content - crate::virtual_list::ROW_HEIGHT / 2.0;
+            }
+        }
+    }
+
+    /// While following: reload the bounds if records arrived since the last
+    /// load. The summary keeps the old numbers until the new ones replace them.
+    pub(crate) fn follow_tick(&mut self) -> Task<Message> {
+        let Some(r) = &mut self.reading else {
+            return Task::none();
+        };
+        if r.status != ReadStatus::Following || !r.bounds_stale || r.bounds == Load::Loading {
+            return Task::none();
+        }
+        r.bounds_stale = false;
+        self.load_bounds()
+    }
+
+    /// Ticks for `follow_tick`, only while a read is following.
+    pub(crate) fn follow_subscription(&self) -> iced::Subscription<Message> {
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|r| r.status == ReadStatus::Following)
+        {
+            iced::time::every(FOLLOW_BOUNDS_EVERY).map(|_| Message::FollowTick)
+        } else {
+            iced::Subscription::none()
         }
     }
 
@@ -1071,6 +1155,103 @@ mod tests {
             low: 0,
             high,
         }]
+    }
+
+    /// A connected app reading topic `t` in follow mode, `n` records read and
+    /// caught up, the bounds loaded. Returns the read's run id.
+    fn following(n: i64) -> (crate::app::test_support::TestApp, u64) {
+        use crate::app::Message;
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "t".into()));
+        let _ = a.update(Message::ReadField(ReadField::Follow(true)));
+        let _ = a.update(Message::ReadStart);
+        let r = a.reading.as_ref().unwrap();
+        let (run, bounds_id) = (r.run_id, r.bounds_request);
+        let _ = a.update(Message::BoundsLoaded(bounds_id, Ok(one_partition(n))));
+        let mut events: Vec<ReadEvent> = (0..n).map(|o| ReadEvent::Record(rec(0, o))).collect();
+        events.push(ReadEvent::CaughtUp);
+        let _ = a.update(Message::ReadEvents(run, events));
+        (a, run)
+    }
+
+    const ROW: f32 = crate::virtual_list::ROW_HEIGHT;
+
+    #[test]
+    fn catching_up_shows_the_newest_rows_and_new_ones_stay_in_view() {
+        use crate::app::Message;
+        let (mut a, run) = following(40);
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(r.status, ReadStatus::Following);
+        assert!(r.follow_tail);
+        assert!(r.scroll_y >= 40.0 * ROW, "the table is at its end");
+        let _ = a.update(Message::ReadEvents(
+            run,
+            vec![ReadEvent::Record(rec(0, 40))],
+        ));
+        assert!(a.reading.as_ref().unwrap().scroll_y >= 41.0 * ROW);
+    }
+
+    #[test]
+    fn scrolling_up_stops_following_the_newest_and_the_end_resumes_it() {
+        use crate::app::Message;
+        let (mut a, run) = following(40);
+        // The user scrolls to the top of a 40-row table in a 10-row viewport.
+        let _ = a.update(Message::TableScrolled(0.0, 10.0 * ROW));
+        assert!(!a.reading.as_ref().unwrap().follow_tail);
+        let _ = a.update(Message::ReadEvents(
+            run,
+            vec![ReadEvent::Record(rec(0, 40))],
+        ));
+        assert_eq!(a.reading.as_ref().unwrap().scroll_y, 0.0, "not pulled away");
+        // Back at the end: the newest rows are followed again.
+        let _ = a.update(Message::TableScrolled(31.0 * ROW, 10.0 * ROW));
+        assert!(a.reading.as_ref().unwrap().follow_tail);
+        let _ = a.update(Message::ReadEvents(
+            run,
+            vec![ReadEvent::Record(rec(0, 41))],
+        ));
+        assert!(a.reading.as_ref().unwrap().scroll_y >= 42.0 * ROW);
+    }
+
+    #[test]
+    fn records_of_an_ordinary_read_do_not_move_the_table() {
+        use crate::app::Message;
+        let mut a = crate::app::test_support::connected_app("local");
+        let _ = a.update(Message::SelectTopic("local".into(), "t".into()));
+        let _ = a.update(Message::ReadStart);
+        let run = a.reading.as_ref().unwrap().run_id;
+        let events = (0..40).map(|o| ReadEvent::Record(rec(0, o))).collect();
+        let _ = a.update(Message::ReadEvents(run, events));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!((r.scroll_y, r.follow_tail), (0.0, false));
+    }
+
+    #[test]
+    fn following_refreshes_the_bounds_only_after_new_records() {
+        use crate::app::Message;
+        let (mut a, run) = following(5);
+        let _ = a.update(Message::FollowTick);
+        assert_eq!(
+            a.reading.as_ref().unwrap().bounds,
+            Load::Ready(one_partition(5)),
+            "nothing new: no reload"
+        );
+        let _ = a.update(Message::ReadEvents(run, vec![ReadEvent::Record(rec(0, 5))]));
+        let _ = a.update(Message::FollowTick);
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(r.bounds, Load::Loading);
+        assert_eq!(
+            r.bounds_last,
+            Some(one_partition(5)),
+            "the old numbers stay meanwhile"
+        );
+        let id = r.bounds_request;
+        let _ = a.update(Message::BoundsLoaded(id, Ok(one_partition(6))));
+        let _ = a.update(Message::FollowTick);
+        assert_eq!(
+            a.reading.as_ref().unwrap().bounds,
+            Load::Ready(one_partition(6))
+        );
     }
 
     #[test]

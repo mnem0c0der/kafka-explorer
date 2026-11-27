@@ -139,6 +139,8 @@ pub enum Message {
     CancelBounds,
     /// The bounds load with this id is still running after a short while.
     BoundsSlow(u64),
+    /// Periodic while following: reload the bounds if records arrived.
+    FollowTick,
     /// Shows or hides the table of partition bounds.
     ToggleBounds,
     /// The partitions table's vertical offset.
@@ -260,6 +262,7 @@ impl fmt::Debug for Message {
             Message::RefreshBounds => f.write_str("RefreshBounds"),
             Message::CancelBounds => f.write_str("CancelBounds"),
             Message::BoundsSlow(id) => f.debug_tuple("BoundsSlow").field(id).finish(),
+            Message::FollowTick => f.write_str("FollowTick"),
             Message::ToggleBounds => f.write_str("ToggleBounds"),
             Message::BoundsScrolled(y) => f.debug_tuple("BoundsScrolled").field(y).finish(),
             Message::ReadField(v) => f.debug_tuple("ReadField").field(v).finish(),
@@ -312,6 +315,7 @@ impl Message {
                 | Message::SchemasLoaded(..)
                 | Message::BoundsLoaded(..)
                 | Message::BoundsSlow(_)
+                | Message::FollowTick
                 | Message::BoundsScrolled(_)
                 | Message::ReadEvents(..)
                 | Message::TableScrolled(..)
@@ -578,6 +582,7 @@ impl App {
                 self.bounds_slow(id);
                 Task::none()
             }
+            Message::FollowTick => self.follow_tick(),
             Message::CancelBounds => {
                 self.cancel_bounds();
                 Task::none()
@@ -600,10 +605,7 @@ impl App {
                 self.read_stop();
                 Task::none()
             }
-            Message::ReadEvents(run_id, events) => {
-                self.read_events(run_id, events);
-                Task::none()
-            }
+            Message::ReadEvents(run_id, events) => self.read_events(run_id, events),
             Message::SelectRecord(partition, offset) => self.select_record(partition, offset),
             Message::DetailTab(tab) => self.detail_tab(tab),
             Message::DetailMode(mode) => self.detail_mode(mode),
@@ -637,10 +639,8 @@ impl App {
             }
             Message::CopyDetail => self.copy_detail(),
             Message::DecoderChosen(choice) => self.decoder_chosen(choice),
-            Message::TableScrolled(y, _height) => {
-                if let Some(r) = &mut self.reading {
-                    r.scroll_y = y;
-                }
+            Message::TableScrolled(y, height) => {
+                self.table_scrolled(y, height);
                 Task::none()
             }
             Message::PaneResized(pane_grid::ResizeEvent { split, ratio }) => {

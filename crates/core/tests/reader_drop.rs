@@ -52,8 +52,11 @@ async fn dropping_following_stream_stops_reader() {
     req.start = StartAt::LastN(1);
     req.follow = true;
     let mut s = c.read(req, Decoder::Auto);
-    assert!(matches!(next(&mut s).await, Some(ReadEvent::Record(_))));
-    assert_eq!(next(&mut s).await, Some(ReadEvent::CaughtUp));
+    assert!(matches!(
+        next_data(&mut s).await,
+        Some(ReadEvent::Record(_))
+    ));
+    assert_eq!(next_data(&mut s).await, Some(ReadEvent::CaughtUp));
     drop(s);
     let deadline = Instant::now() + Duration::from_secs(3);
     while active_readers() > before {
