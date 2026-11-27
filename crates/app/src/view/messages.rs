@@ -213,7 +213,7 @@ fn controls(r: &Reading, right_width: f32) -> Element<'_, Message> {
             .on_press_maybe(r.can_more().then_some(Message::ReadMore))
             .into(),
         small(strings::STOP)
-            .style(view::neutral_when_disabled(button::danger))
+            .style(view::stop)
             .on_press_maybe(r.is_reading().then_some(Message::ReadStop))
             .into(),
     ];
@@ -291,9 +291,14 @@ fn partitions_block(r: &Reading) -> Element<'_, Message> {
             .into()
     };
     let small_button = |label: &'static str, on_press: Message| {
+        let style = if matches!(on_press, Message::CancelBounds) {
+            crate::view::stop
+        } else {
+            crate::view::action
+        };
         button(text(label).size(SMALL_SIZE))
             .on_press(on_press)
-            .style(crate::view::action)
+            .style(style)
             .padding([0, 6])
     };
     let note = |line: &'static str| text(line).size(SMALL_SIZE).style(text::secondary);

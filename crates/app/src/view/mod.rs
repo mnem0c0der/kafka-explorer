@@ -74,6 +74,12 @@ pub fn action(theme: &Theme, status: button::Status) -> button::Style {
     neutral_when_disabled(button::primary)(theme, status)
 }
 
+/// A button that stops or undoes something («Стоп», «Отключить», «Отмена»):
+/// red while it can be pressed, the neutral disabled look when it cannot.
+pub fn stop(theme: &Theme, status: button::Status) -> button::Style {
+    neutral_when_disabled(button::danger)(theme, status)
+}
+
 /// `style` while the button can be pressed; disabled, the theme's disabled
 /// secondary look. Iced dims a disabled button by halving the alpha of its
 /// colours, which leaves a red or blue button saturated on a dark background

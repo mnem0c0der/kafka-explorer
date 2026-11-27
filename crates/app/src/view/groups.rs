@@ -23,8 +23,18 @@ const SCROLLBAR_W: f32 = 12.0;
 
 pub fn view<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
     let body: Element<'a, Message> = match &g.lag {
-        Load::Idle => status(strings::NOT_LOADED, strings::REFRESH, Message::RefreshLag),
-        Load::Loading => status(strings::LOADING, strings::CANCEL, Message::CancelLag),
+        Load::Idle => status(
+            strings::NOT_LOADED,
+            strings::REFRESH,
+            Message::RefreshLag,
+            crate::view::action,
+        ),
+        Load::Loading => status(
+            strings::LOADING,
+            strings::CANCEL,
+            Message::CancelLag,
+            crate::view::stop,
+        ),
         Load::Failed(e) => container(
             column![
                 text(e.as_str()).style(text::danger),
@@ -57,13 +67,16 @@ pub fn view<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
 }
 
 /// A centred status line with the button that acts on it.
-fn status<'a>(line: &'a str, label: &'a str, on_press: Message) -> Element<'a, Message> {
+fn status<'a>(
+    line: &'a str,
+    label: &'a str,
+    on_press: Message,
+    style: fn(&iced::Theme, button::Status) -> button::Style,
+) -> Element<'a, Message> {
     container(
         column![
             text(line).style(text::secondary),
-            button(text(label))
-                .on_press(on_press)
-                .style(crate::view::action),
+            button(text(label)).on_press(on_press).style(style),
         ]
         .spacing(8)
         .align_x(Alignment::Center),

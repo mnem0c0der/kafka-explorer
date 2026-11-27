@@ -70,13 +70,28 @@ fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<
         .style(button::text)
         .width(Length::Fill)
         .clip(true);
-    let (label, action) = match &state.connection {
-        Connection::Disconnected => (strings::CONNECT, Message::Connect(name.to_string())),
-        Connection::Failed(_) => (strings::RETRY, Message::Connect(name.to_string())),
-        Connection::NeedsPassword { .. } | Connection::Connecting => {
-            (strings::CANCEL, Message::Disconnect(name.to_string()))
-        }
-        Connection::Connected(_) => (strings::DISCONNECT, Message::Disconnect(name.to_string())),
+    type Style = fn(&iced::Theme, button::Status) -> button::Style;
+    let (label, action, style): (_, _, Style) = match &state.connection {
+        Connection::Disconnected => (
+            strings::CONNECT,
+            Message::Connect(name.to_string()),
+            crate::view::action,
+        ),
+        Connection::Failed(_) => (
+            strings::RETRY,
+            Message::Connect(name.to_string()),
+            crate::view::action,
+        ),
+        Connection::NeedsPassword { .. } | Connection::Connecting => (
+            strings::CANCEL,
+            Message::Disconnect(name.to_string()),
+            crate::view::stop,
+        ),
+        Connection::Connected(_) => (
+            strings::DISCONNECT,
+            Message::Disconnect(name.to_string()),
+            crate::view::stop,
+        ),
     };
     let header = row![
         title,
@@ -85,7 +100,7 @@ fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<
             .style(button::text),
         button(text(label).size(ROW_TEXT_SIZE))
             .on_press(action)
-            .style(crate::view::action)
+            .style(style)
     ]
     .spacing(4)
     .align_y(Alignment::Center);
@@ -238,7 +253,7 @@ fn list_or_status<'a, T>(
             text(strings::LOADING).size(ROW_TEXT_SIZE),
             button(text(strings::CANCEL).size(ROW_TEXT_SIZE))
                 .on_press(cancel)
-                .style(crate::view::action)
+                .style(crate::view::stop)
                 .padding([0, 6]),
         ]
         .spacing(6)
@@ -416,7 +431,7 @@ fn schema_status(app: &App) -> Element<'_, Message> {
             .style(text::secondary),
         button(text(strings::CANCEL).size(ROW_TEXT_SIZE))
             .on_press(Message::CancelSchemas)
-            .style(crate::view::action)
+            .style(crate::view::stop)
             .padding([0, 6]),
     ]
     .spacing(6)

@@ -174,7 +174,7 @@ fn buttons<'a>(app: &'a App, form: &'a ProfileForm) -> Element<'a, Message> {
         button(text(strings::SAVE)).on_press(Message::FormSave),
         button(text(strings::CANCEL))
             .on_press(Message::FormCancel)
-            .style(crate::view::action),
+            .style(crate::view::stop),
         space::horizontal(),
     ]
     .spacing(8)
@@ -203,7 +203,7 @@ fn test_result(test: &Load<()>) -> Option<Element<'_, Message>> {
                     text(strings::TESTING).size(LABEL_SIZE),
                     button(text(strings::CANCEL).size(LABEL_SIZE))
                         .on_press(Message::FormTestCancel)
-                        .style(crate::view::action)
+                        .style(crate::view::stop)
                         .padding([2, 8]),
                 ]
                 .spacing(8)
