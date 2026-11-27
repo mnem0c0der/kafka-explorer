@@ -76,12 +76,22 @@ fn drag_event(event: Event, _status: event::Status, _window: window::Id) -> Opti
 impl App {
     /// Window size changes always; cursor moves only while the divider is held.
     pub fn subscription(&self) -> Subscription<Message> {
-        let resize = window::resize_events().map(|(_id, size)| Message::WindowResized(size.width));
+        let resize = window::resize_events()
+            .map(|(_id, size)| Message::WindowResized(size.width, size.height));
         if self.sidebar_drag {
             Subscription::batch([resize, event::listen_with(drag_event)])
         } else {
             resize
         }
+    }
+
+    /// A connected profile is open in the left column: its topic and group
+    /// lists then share the column's height and scroll on their own, and the
+    /// column itself does not scroll (no second scrollbar around them).
+    pub(crate) fn sidebar_fills_height(&self) -> bool {
+        self.clusters
+            .values()
+            .any(|c| c.expanded && matches!(c.connection, crate::state::Connection::Connected(_)))
     }
 
     /// Width the right side gets: the window less the column and the divider.
@@ -116,8 +126,9 @@ impl App {
 
     /// A narrower window narrows the column for now; the saved width stays,
     /// so a wider window later does not need a new drag.
-    pub(crate) fn window_resized(&mut self, width: f32) {
+    pub(crate) fn window_resized(&mut self, width: f32, height: f32) {
         self.window_width = width;
+        self.window_height = height;
         self.sidebar_width = clamp_sidebar(self.sidebar_width, width);
     }
 
@@ -222,7 +233,7 @@ mod tests {
         let _ = a.update(Message::SidebarDragStart);
         let _ = a.update(Message::SidebarDragged(700.0 + DIVIDER_GRIP / 2.0));
         let _ = a.update(Message::SidebarDragEnd);
-        let _ = a.update(Message::WindowResized(800.0));
+        let _ = a.update(Message::WindowResized(800.0, 600.0));
         assert_eq!(a.sidebar_width, 800.0 - MIN_RIGHT_WIDTH - DIVIDER_GRIP);
         assert_eq!(saved_width(&a), Some(700.0));
     }
@@ -273,14 +284,37 @@ mod tests {
     }
 
     #[test]
+    fn only_an_open_connected_profile_makes_the_lists_fill_the_column() {
+        let mut a = app_with(vec![plain("a"), plain("b")]);
+        assert!(!a.sidebar_fills_height(), "nothing connected");
+        let _ = a.update(Message::ToggleProfile("a".into()));
+        assert!(!a.sidebar_fills_height(), "open, but not connected");
+
+        let mut c = connected_app("local");
+        assert!(!c.sidebar_fills_height(), "connected, but closed");
+        let _ = c.update(Message::ToggleProfile("local".into()));
+        assert!(c.sidebar_fills_height());
+        let _ = c.update(Message::ToggleProfile("local".into()));
+        assert!(!c.sidebar_fills_height(), "closed again");
+    }
+
+    #[test]
+    fn window_height_follows_resizes() {
+        let mut a = app_with(vec![plain("local")]);
+        assert_eq!(a.window_height, INITIAL_WINDOW_HEIGHT);
+        let _ = a.update(Message::WindowResized(1000.0, 900.0));
+        assert_eq!((a.window_width, a.window_height), (1000.0, 900.0));
+    }
+
+    #[test]
     fn layout_messages_print_in_debug() {
         assert_eq!(
             format!("{:?}", Message::SidebarDragged(1.0)),
             "SidebarDragged(1.0)"
         );
         assert_eq!(
-            format!("{:?}", Message::WindowResized(2.0)),
-            "WindowResized(2.0)"
+            format!("{:?}", Message::WindowResized(2.0, 3.0)),
+            "WindowResized(2.0, 3.0)"
         );
     }
 }

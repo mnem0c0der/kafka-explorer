@@ -82,6 +82,9 @@ pub struct App {
     pub(crate) sidebar_drag: bool,
     /// The window's current width, which limits how wide the column may get.
     pub(crate) window_width: f32,
+    /// The window's current height: an upper bound for the left column's
+    /// list viewports before they report their own.
+    pub(crate) window_height: f32,
 }
 
 /// `Debug` is written by hand so the typed password is never printed.
@@ -181,8 +184,8 @@ pub enum Message {
     SidebarDragEnd,
     /// Double click on the divider: the left column's default width again.
     SidebarReset,
-    /// The window's new width.
-    WindowResized(f32),
+    /// The window's new width and height.
+    WindowResized(f32, f32),
 }
 
 impl fmt::Debug for Message {
@@ -281,7 +284,9 @@ impl fmt::Debug for Message {
             Message::SidebarDragged(x) => f.debug_tuple("SidebarDragged").field(x).finish(),
             Message::SidebarDragEnd => f.write_str("SidebarDragEnd"),
             Message::SidebarReset => f.write_str("SidebarReset"),
-            Message::WindowResized(w) => f.debug_tuple("WindowResized").field(w).finish(),
+            Message::WindowResized(w, h) => {
+                f.debug_tuple("WindowResized").field(w).field(h).finish()
+            }
             Message::LagLoaded(id, r) => f.debug_tuple("LagLoaded").field(id).field(r).finish(),
             Message::RefreshLag => f.write_str("RefreshLag"),
             Message::CancelLag => f.write_str("CancelLag"),
@@ -312,7 +317,7 @@ impl Message {
                 | Message::SecretDone(..)
                 | Message::SidebarDragged(_)
                 | Message::SidebarDragEnd
-                | Message::WindowResized(_)
+                | Message::WindowResized(..)
         )
     }
 }
@@ -366,6 +371,7 @@ impl App {
             sidebar_width,
             sidebar_drag: false,
             window_width: crate::state::layout::INITIAL_WINDOW_WIDTH,
+            window_height: crate::state::layout::INITIAL_WINDOW_HEIGHT,
         }
     }
 
@@ -649,8 +655,8 @@ impl App {
                 self.sidebar_reset();
                 Task::none()
             }
-            Message::WindowResized(width) => {
-                self.window_resized(width);
+            Message::WindowResized(width, height) => {
+                self.window_resized(width, height);
                 Task::none()
             }
             Message::LagLoaded(id, result) => {

@@ -12,8 +12,12 @@ use crate::state::{ClusterState, Connection, ListKind, Load, Selection};
 use crate::strings;
 use crate::virtual_list::{ROW_HEIGHT, visible_range};
 
-/// Tallest a topic or group list gets before it scrolls on its own.
-const MAX_LIST_HEIGHT: f32 = 320.0;
+/// A list this short (in rows) is exactly as tall as its rows; a longer one
+/// takes a share of the column's free height and scrolls inside it.
+const SHORT_LIST_ROWS: usize = 8;
+/// Shares of the free height for the topic and the group list.
+const TOPICS_PORTION: u16 = 2;
+const GROUPS_PORTION: u16 = 1;
 const ROW_TEXT_SIZE: f32 = 13.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -22,24 +26,38 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .iter()
         .map(|(name, state)| profile(app, name, state))
         .collect();
+    let fills = app.sidebar_fills_height();
     let content: Element<'_, Message> = if profiles.is_empty() {
         text(strings::NO_PROFILES).into()
     } else {
         // `column` (unlike `Column::from_vec`) adopts the children's `Fill` width;
         // a `Shrink` column would give the `Fill` header rows zero width.
-        column(profiles).spacing(12).into()
+        let profiles = column(profiles).spacing(12);
+        if fills {
+            profiles.height(Length::Fill).into()
+        } else {
+            profiles.into()
+        }
     };
-    // `spacing` embeds the scrollbars beside the content instead of over it.
-    container(column![
+    // With a connected profile open, its lists share the column's height and
+    // scroll on their own, so the column does not scroll as a whole (one
+    // scrollbar per list, none around them). Otherwise there are only the
+    // profiles' headers, and the column scrolls if there are many of them.
+    // Either way the lists are rebuilt when this switches, since the switch
+    // only happens as a profile opens, closes, connects or disconnects.
+    let profiles_area: Element<'_, Message> = if fills {
+        container(content).padding(8).height(Length::Fill).into()
+    } else {
+        // `spacing` embeds the scrollbar beside the content instead of over it.
         scrollable(container(content).padding(8))
             .spacing(2)
-            .height(Length::Fill),
-        rule::horizontal(1),
-        footer(app),
-    ])
-    .width(app.sidebar_width)
-    .height(Length::Fill)
-    .into()
+            .height(Length::Fill)
+            .into()
+    };
+    container(column![profiles_area, rule::horizontal(1), footer(app)])
+        .width(app.sidebar_width)
+        .height(Length::Fill)
+        .into()
 }
 
 fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a, Message> {
@@ -92,7 +110,13 @@ fn profile<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<
                     .style(text::danger),
             );
         }
-        Connection::Connected(_) if state.expanded => body = body.push(lists(app, name, state)),
+        Connection::Connected(_) if state.expanded => {
+            // The lists take the height left in the column.
+            return body
+                .push(lists(app, name, state))
+                .height(Length::Fill)
+                .into();
+        }
         Connection::Connected(_) | Connection::Disconnected => {}
     }
     body.into()
@@ -120,6 +144,8 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
         virtual_list(
             topics.len(),
             state.topics_scroll,
+            TOPICS_PORTION,
+            app.window_height,
             |range| {
                 topics[range]
                     .iter()
@@ -145,6 +171,8 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
         virtual_list(
             groups.len(),
             state.groups_scroll,
+            GROUPS_PORTION,
+            app.window_height,
             |range| {
                 groups[range]
                     .iter()
@@ -171,6 +199,7 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
         groups_list,
     ]
     .spacing(6)
+    .height(Length::Fill)
     .into()
 }
 
@@ -226,9 +255,17 @@ fn list_or_status<'a, T>(
 
 /// A scrollable list of `total` rows of `ROW_HEIGHT` that builds only the rows
 /// near the viewport; spacers above and below keep the content height exact.
+///
+/// A short list is as tall as its rows; a longer one takes `portion` of the
+/// free height and never more than its rows. Its viewport is not known before
+/// it scrolls, so the rows are chosen for `viewport_hint` (the window's
+/// height), which is at least the real viewport: the rows built then always
+/// cover what is on screen, whatever the list's real height.
 fn virtual_list<'a>(
     total: usize,
     scroll_y: f32,
+    portion: u16,
+    viewport_hint: f32,
     rows: impl FnOnce(std::ops::Range<usize>) -> Vec<Element<'a, Message>>,
     on_scroll: impl Fn(f32) -> Message + 'a,
 ) -> Element<'a, Message> {
@@ -239,20 +276,30 @@ fn virtual_list<'a>(
             .into();
     }
     let content_h = total as f32 * ROW_HEIGHT;
-    let height = content_h.min(MAX_LIST_HEIGHT);
-    // The scrollable clamps its offset the same way when the list shrinks.
-    let scroll_y = scroll_y.min(content_h - height).max(0.0);
-    let range = visible_range(scroll_y, height, total);
+    let viewport = viewport_hint.max(ROW_HEIGHT).min(content_h);
+    // The scrollable clamps its own offset to `content_h - real viewport`;
+    // clamping with the larger estimate keeps the built rows above it.
+    let scroll_y = scroll_y.min(content_h - viewport).max(0.0);
+    let range = visible_range(scroll_y, viewport, total);
     let above = range.start as f32 * ROW_HEIGHT;
     let below = (total - range.end) as f32 * ROW_HEIGHT;
     let content = column![space().height(above)]
         .extend(rows(range))
         .push(space().height(below));
-    scrollable(content)
-        .spacing(2)
-        .height(height)
-        .on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y))
-        .into()
+    let height = if total <= SHORT_LIST_ROWS {
+        Length::Fixed(content_h)
+    } else {
+        Length::FillPortion(portion)
+    };
+    container(
+        scrollable(content)
+            .spacing(2)
+            .height(Length::Fill)
+            .on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y)),
+    )
+    .height(height)
+    .max_height(content_h)
+    .into()
 }
 
 fn list_row<'a>(
