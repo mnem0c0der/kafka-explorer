@@ -131,6 +131,7 @@ impl App {
             // A fresh id, so nothing already in flight can match a later view.
             self.next_run_id();
         }
+        self.close_monitor();
     }
 
     /// The group's entry in the loaded group list, if it is still there.

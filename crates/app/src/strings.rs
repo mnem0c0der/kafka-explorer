@@ -192,3 +192,58 @@ pub const NULL_VALUE: &str = "null";
 pub const NO_VALUE: &str = "—";
 /// Prefix of a preview of a value that failed to decode.
 pub const DECODE_FAILED_MARK: &str = "⚠";
+
+// Throughput statistics: topic and group charts, the cluster overview.
+pub const OVERVIEW: &str = "Overview";
+pub const CLUSTER_OVERVIEW: &str = "Cluster overview";
+pub const TAB_MESSAGES: &str = "Messages";
+pub const TAB_LAG: &str = "Lag";
+pub const TAB_CHARTS: &str = "Charts";
+pub const WINDOW_5_MIN: &str = "5 min";
+pub const WINDOW_1_HOUR: &str = "1 hour";
+pub const BY_PARTITION: &str = "By partition";
+pub const RATE_UNIT: &str = "msg/s";
+pub const INCOMING: &str = "Incoming";
+pub const CONSUMED: &str = "Processed";
+pub const PARTITIONS: &str = "Partitions";
+pub const CHART_INCOMING: &str = "Messages in per second";
+pub const CHART_GROUP_RATES: &str = "Processed and incoming messages per second";
+pub const CHART_LAG: &str = "Lag, messages";
+pub const CHART_CLUSTER_RATES: &str = "Messages in and processed per second, all topics and groups";
+pub const LOADING_HISTORY: &str = "Reading the last hour from message timestamps…";
+pub const MEASURING: &str = "Measuring… rates appear after the second sample";
+pub const TOPIC_CHARTS_NOTE: &str = "The last hour is rebuilt from message timestamps; new points every 5 s while this tab is open.";
+pub const GROUP_CHARTS_NOTE: &str = "Kafka keeps no history of committed offsets: points are collected every 5 s while this tab is open.";
+pub const OVERVIEW_NOTE: &str =
+    "Sampled every 10 s while this screen is open; nothing is polled once you leave it.";
+pub const HEALTH_UNKNOWN: &str = "Measuring…";
+pub const KEEPING_UP: &str = "Keeping up";
+pub const CATCHING_UP: &str = "Catching up";
+pub const FALLING_BEHIND: &str = "Falling behind";
+pub const COL_GROUP: &str = "Group";
+pub const COL_RATE: &str = "msg/s";
+pub const COL_TREND: &str = "Trend";
+pub const COL_IN_WINDOW: &str = "In window";
+pub const TOPICS_BY_RATE: &str = "Topics by incoming rate";
+pub const GROUPS_BY_LAG: &str = "Consumer groups by lag";
+pub const OTHER_PARTITIONS: &str = "Other partitions";
+
+/// A partition's line in a chart.
+pub fn partition_series(partition: i32) -> String {
+    format!("Partition {partition}")
+}
+
+/// Under a table cut to its first rows.
+pub fn showing_first(shown: usize, total: usize) -> String {
+    format!(
+        "Showing the first {} of {}",
+        crate::format::thousands_unsigned(shown as u64),
+        crate::format::thousands_unsigned(total as u64)
+    )
+}
+
+/// A rate with its unit: "42.7 msg/s".
+pub fn rate(value: f64) -> String {
+    format!("{} {RATE_UNIT}", crate::view::chart::compact(value))
+}
+pub const AVERAGE: &str = "Average";

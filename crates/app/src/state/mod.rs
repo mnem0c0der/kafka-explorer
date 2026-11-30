@@ -4,6 +4,8 @@ pub mod columns;
 pub mod detail;
 pub mod groups;
 pub mod layout;
+pub mod metrics;
+pub mod monitor;
 pub mod pager;
 pub mod profile_form;
 pub mod reading;

@@ -8,6 +8,7 @@ use iced::Task;
 use kafka_explorer_core::DecoderChoice;
 
 use crate::app::Message;
+use crate::state::metrics::ChartWindow;
 use crate::state::tree::NodeId;
 use crate::state::{DetailMode, DetailTab, ReadField, StartChoice};
 
@@ -75,6 +76,14 @@ pub enum Step {
     CancelLag,
     /// A click on the partitions heading: opens or closes the table.
     ToggleBounds,
+    /// "Overview" of a profile.
+    Overview(String),
+    /// The "Charts" tab of the open topic or group (`charts:on|off`).
+    Charts(bool),
+    /// `window:5m|1h`.
+    Window(ChartWindow),
+    /// `by-partition:on|off`.
+    ByPartition(bool),
     Read,
     More,
     Stop,
@@ -131,6 +140,24 @@ fn parse_step(step: &str) -> Option<Step> {
         "cancel-bounds" if arg.is_empty() => Some(Step::CancelBounds),
         "cancel-lag" if arg.is_empty() => Some(Step::CancelLag),
         "toggle-bounds" if arg.is_empty() => Some(Step::ToggleBounds),
+        "overview" => named(Step::Overview),
+        "charts" | "by-partition" => {
+            let on = match arg {
+                "on" => true,
+                "off" => false,
+                _ => return None,
+            };
+            Some(if verb == "charts" {
+                Step::Charts(on)
+            } else {
+                Step::ByPartition(on)
+            })
+        }
+        "window" => match arg {
+            "5m" => Some(Step::Window(ChartWindow::FiveMinutes)),
+            "1h" => Some(Step::Window(ChartWindow::OneHour)),
+            _ => None,
+        },
         "sidebar" => arg
             .parse()
             .ok()
@@ -245,6 +272,10 @@ fn step_task(step: Step) -> Task<Message> {
         Step::CancelBounds => Task::done(Message::CancelBounds),
         Step::CancelLag => Task::done(Message::CancelLag),
         Step::ToggleBounds => Task::done(Message::ToggleBounds),
+        Step::Overview(p) => Task::done(Message::OpenOverview(p)),
+        Step::Charts(on) => Task::done(Message::ShowCharts(on)),
+        Step::Window(w) => Task::done(Message::ChartWindow(w)),
+        Step::ByPartition(on) => Task::done(Message::ChartByPartition(on)),
         Step::SidebarWidth(width) => Task::done(Message::SidebarDragStart)
             .chain(Task::done(Message::SidebarDragged(
                 width + crate::state::layout::DIVIDER_GRIP / 2.0,
@@ -396,6 +427,17 @@ mod tests {
 
     #[test]
     fn parses_toggle_bounds() {
+        assert_eq!(
+            parse("overview:local;overview;charts:on;charts:x;window:1h;by-partition:off"),
+            vec![
+                Ok(Step::Overview("local".into())),
+                Err("overview".into()),
+                Ok(Step::Charts(true)),
+                Err("charts:x".into()),
+                Ok(Step::Window(ChartWindow::OneHour)),
+                Ok(Step::ByPartition(false)),
+            ]
+        );
         assert_eq!(
             parse("toggle-bounds;toggle-bounds:x"),
             vec![Ok(Step::ToggleBounds), Err("toggle-bounds:x".into())]

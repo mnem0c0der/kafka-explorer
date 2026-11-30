@@ -4,6 +4,21 @@ All notable changes to Kafka Explorer are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Throughput statistics, RabbitMQ-style:
+  - a cluster overview with totals, messages in and processed per second, the
+    topics by incoming rate and the consumer groups by lag, each judged
+    "Keeping up", "Catching up" or "Falling behind";
+  - a "Charts" tab for topics (messages in per second, total or per partition,
+    with the last hour rebuilt from message timestamps) and for consumer groups
+    (processed vs incoming, lag over time);
+  - 5-minute and 1-hour windows and a hover readout.
+- Statistics are polled only while their screen is open, with batched requests,
+  and remain strictly read-only.
+
 ## [1.0.0] - 2026-11-27
 
 The first public release.

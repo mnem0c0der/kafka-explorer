@@ -103,6 +103,12 @@ pub fn view<'a>(app: &'a App, r: &'a Reading) -> Element<'a, Message> {
     .spacing(6)
     .min_size(80)
     .on_resize(8, Message::PaneResized);
+    if app.charts_open {
+        return column![header(app, r), view::charts::view(app)]
+            .spacing(10)
+            .padding(8)
+            .into();
+    }
     column![
         header(app, r),
         controls(r, app.right_width()),
@@ -125,16 +131,35 @@ fn header<'a>(app: &'a App, r: &'a Reading) -> Element<'a, Message> {
     )
     .size(TEXT_SIZE)
     .width(280);
-    row![
+    let tabs = row![
+        view::charts::segment(
+            strings::TAB_MESSAGES,
+            !app.charts_open,
+            Message::ShowCharts(false)
+        ),
+        view::charts::segment(
+            strings::TAB_CHARTS,
+            app.charts_open,
+            Message::ShowCharts(true)
+        ),
+    ]
+    .spacing(2);
+    let mut line = row![
         container(text(r.topic.as_str()).size(18).wrapping(Wrapping::None))
             .width(Length::Fill)
             .clip(true),
-        text(strings::DECODER).size(TEXT_SIZE),
-        decoder,
+        tabs,
     ]
     .spacing(8)
-    .align_y(Alignment::Center)
-    .into()
+    .align_y(Alignment::Center);
+    // The decoder matters to the messages only.
+    if !app.charts_open {
+        line = line
+            .push(space().width(8))
+            .push(text(strings::DECODER).size(TEXT_SIZE))
+            .push(decoder);
+    }
+    line.into()
 }
 
 fn field<'a>(

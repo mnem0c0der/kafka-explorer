@@ -59,6 +59,11 @@ pub fn view<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
         .height(Length::Fill)
         .into(),
     };
+    let body = if app.charts_open {
+        crate::view::charts::view(app)
+    } else {
+        body
+    };
     column![header(app, g), body]
         .spacing(10)
         .padding(8)
@@ -111,15 +116,30 @@ fn header<'a>(app: &'a App, g: &'a GroupView) -> Element<'a, Message> {
             .style(text::secondary),
         );
     }
-    row![
-        title.width(Length::Fill),
-        button(text(strings::REFRESH).size(TEXT_SIZE))
-            .style(crate::view::neutral_when_disabled(button::primary))
-            .on_press_maybe((g.lag != Load::Loading).then_some(Message::RefreshLag)),
+    let tabs = row![
+        crate::view::charts::segment(
+            strings::TAB_LAG,
+            !app.charts_open,
+            Message::ShowCharts(false)
+        ),
+        crate::view::charts::segment(
+            strings::TAB_CHARTS,
+            app.charts_open,
+            Message::ShowCharts(true)
+        ),
     ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .into()
+    .spacing(2);
+    let mut line = row![title.width(Length::Fill), tabs]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    if !app.charts_open {
+        line = line.push(
+            button(text(strings::REFRESH).size(TEXT_SIZE))
+                .style(crate::view::neutral_when_disabled(button::primary))
+                .on_press_maybe((g.lag != Load::Loading).then_some(Message::RefreshLag)),
+        );
+    }
+    line.into()
 }
 
 /// The total lag, large, with its caption.

@@ -152,6 +152,16 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
         .on_press(Message::Refresh(name.to_string()))
         .style(crate::view::action);
 
+    let overview_open =
+        matches!(&app.selection, Selection::Overview { profile } if profile == name);
+    let overview = button(text(strings::OVERVIEW).size(ROW_TEXT_SIZE))
+        .on_press(Message::OpenOverview(name.to_string()))
+        .style(if overview_open {
+            button::primary
+        } else {
+            button::secondary
+        });
+
     let selected_topic = match &app.selection {
         Selection::Topic { profile, topic } if profile == name => Some(topic.as_str()),
         _ => None,
@@ -210,7 +220,9 @@ fn lists<'a>(app: &'a App, name: &'a str, state: &'a ClusterState) -> Element<'a
 
     column![
         search,
-        row![internal, space::horizontal(), refresh].align_y(Alignment::Center),
+        row![internal, space::horizontal(), overview, refresh]
+            .spacing(4)
+            .align_y(Alignment::Center),
         section(strings::TOPICS, ready(&state.topics).map(|_| topics.len())),
         topics_list,
         section(strings::GROUPS, ready(&state.groups).map(<[_]>::len)),

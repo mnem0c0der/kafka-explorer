@@ -25,6 +25,7 @@ pub(crate) const OP_COMMITTED_OFFSETS: &str = "committed offsets";
 pub(crate) const OP_GROUP_LAG: &str = "group lag";
 pub(crate) const OP_PARTITION_BOUNDS: &str = "partition bounds";
 pub(crate) const OP_OFFSETS_FOR_TIME: &str = "offsets for time";
+pub(crate) const OP_END_OFFSETS: &str = "end offsets";
 
 pub(crate) const METADATA_CLIENT_TAKEN: &str =
     "the metadata client has already been handed over for disposal";
@@ -39,6 +40,29 @@ pub(crate) fn topic_named(topic: &str) -> String {
 
 pub(crate) fn partition_of_topic(partition: impl Display, topic: &str) -> String {
     format!("partition {partition} of topic {topic}")
+}
+
+pub(crate) fn group_named(group: &str) -> String {
+    format!("group {group}")
+}
+
+/// "<context>: <detail>": an error tied to a group, a partition and so on.
+pub(crate) fn in_context(context: &str, detail: &str) -> String {
+    format!("{context}: {detail}")
+}
+
+pub(crate) fn group_partition(group: &str, partition: impl Display, topic: &str) -> String {
+    format!("group {group}, partition {partition} of topic {topic}")
+}
+
+pub(crate) fn group_name_invalid(group: &str) -> String {
+    format!("invalid group name {group:?}: it contains a NUL character")
+}
+
+pub(crate) const ADMIN_REQUEST_NOT_CREATED: &str = "librdkafka could not create an admin request";
+
+pub(crate) fn admin_timeout_rejected(detail: &str) -> String {
+    format!("librdkafka rejected the admin request timeout: {detail}")
 }
 
 pub(crate) fn no_messages_for(secs: u64) -> String {

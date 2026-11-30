@@ -290,8 +290,18 @@ impl App {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Selection {
     None,
-    Topic { profile: String, topic: String },
-    Group { profile: String, group: String },
+    Topic {
+        profile: String,
+        topic: String,
+    },
+    Group {
+        profile: String,
+        group: String,
+    },
+    /// The cluster overview of a connected profile.
+    Overview {
+        profile: String,
+    },
 }
 
 impl Selection {
@@ -299,7 +309,9 @@ impl Selection {
     pub fn profile(&self) -> Option<&str> {
         match self {
             Selection::None => None,
-            Selection::Topic { profile, .. } | Selection::Group { profile, .. } => Some(profile),
+            Selection::Topic { profile, .. }
+            | Selection::Group { profile, .. }
+            | Selection::Overview { profile } => Some(profile),
         }
     }
 }

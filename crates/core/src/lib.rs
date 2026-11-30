@@ -5,6 +5,7 @@ pub mod groups;
 pub mod profile;
 pub mod reader;
 pub mod secrets;
+pub mod stats;
 pub(crate) mod text;
 pub mod window;
 
@@ -15,4 +16,5 @@ pub use groups::{GroupSummary, PartitionLag, total_lag};
 pub use profile::{DecoderChoice, FORBIDDEN_EXTRA, Profile, SaslMechanism, Security, Settings};
 pub use reader::{Partitions, ReadEvent, ReadRequest, Record, StartAt, active_readers};
 pub use secrets::{KeyringStore, MemoryStore, SecretStore, default_store};
+pub use stats::{GroupOffsets, PartitionOffset};
 pub use window::{MAX_BYTES, MAX_RECORDS, Window};

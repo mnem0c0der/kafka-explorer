@@ -148,7 +148,7 @@ impl fmt::Debug for Cluster {
     }
 }
 
-fn join_err(e: tokio::task::JoinError) -> Error {
+pub(crate) fn join_err(e: tokio::task::JoinError) -> Error {
     Error::Other {
         detail: e.to_string(),
     }
@@ -163,10 +163,19 @@ pub(crate) fn partition_ids<C: ConsumerContext>(
     consumer: &BaseConsumer<C>,
     topic: &str,
 ) -> Result<Vec<i32>> {
+    partition_ids_within(consumer, topic, OP_TIMEOUT)
+}
+
+/// As `partition_ids`, with the metadata request limited to `timeout`.
+pub(crate) fn partition_ids_within<C: ConsumerContext>(
+    consumer: &BaseConsumer<C>,
+    topic: &str,
+    timeout: Duration,
+) -> Result<Vec<i32>> {
     let not_found = || Error::NotFound {
         what: text::topic_named(topic),
     };
-    let md = consumer.fetch_metadata(Some(topic), OP_TIMEOUT)?;
+    let md = consumer.fetch_metadata(Some(topic), timeout)?;
     let t = md
         .topics()
         .iter()

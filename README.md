@@ -34,6 +34,9 @@
   [librdkafka](https://github.com/confluentinc/librdkafka): no JVM, no
   Electron, no browser. At most 5,000 messages (64 MiB) are kept in memory, so
   memory stays flat however much you read.
+- **See how the cluster copes.** RabbitMQ-style statistics: messages in and
+  processed per second, lag over time, and which consumer groups are falling
+  behind. Polling starts only when you open them.
 - **Protobuf without a schema registry.** Point it at the folders with your
   `.proto` files and pick the message type for a topic.
 - **Cross-platform.** macOS, Linux and Windows; light and dark appearance
@@ -75,6 +78,23 @@
 - State, member count, committed offset, end offset and lag per partition,
   and total lag.
 
+**Throughput statistics**
+
+- **Cluster overview** (the *Overview* button of a connected profile): totals,
+  a chart of messages in and processed per second across the cluster, the
+  topics by incoming rate and the consumer groups by lag, each marked
+  *Keeping up*, *Catching up* or *Falling behind*.
+- **Topic charts** (*Charts* tab of a topic): messages in per second, in total
+  or per partition. The last hour is rebuilt from message timestamps, so the
+  chart is full as soon as it opens.
+- **Group charts** (*Charts* tab of a group): processed vs incoming messages
+  per second and the lag over time.
+- 5-minute and 1-hour windows; hover a chart to read exact values.
+- Nothing is polled on connect. Statistics are sampled (every 5 s, every 10 s
+  for the overview) only while their screen is open, with batched requests: one
+  ListOffsets request per broker and one OffsetFetch per group. Kafka keeps no
+  rate history of its own, so group charts start filling when you open them.
+
 Every long operation (connecting, loading lists, partition bounds, lag,
 schemas) can be cancelled.
 
@@ -86,6 +106,10 @@ schemas) can be cancelled.
 | Filter a topic and inspect JSON as a tree | Lag of a consumer group, per partition |
 | ![Highlighted JSON text](docs/screenshots/json-text-dark.png) | ![Partitions and headers](docs/screenshots/partitions-headers-dark.png) |
 | The same value as highlighted text | Partition table and message headers |
+| ![Cluster overview](docs/screenshots/overview-dark.png) | ![Consumer group charts](docs/screenshots/group-charts-light.png) |
+| Cluster overview: throughput, busiest topics, groups by lag | A consumer group catching up with its backlog |
+| ![Topic throughput per partition](docs/screenshots/topic-partitions-dark.png) | ![Topic throughput over the last hour](docs/screenshots/topic-hour-light.png) |
+| Messages in per partition | The last hour, rebuilt from message timestamps |
 | ![Connection profile](docs/screenshots/profile-light.png) | ![Filtering JSON messages, light theme](docs/screenshots/json-filter-light.png) |
 | A connection profile with SSL | Light appearance |
 
@@ -144,6 +168,14 @@ A page is 500 messages; **More** reads the next page. With a filter, a page is
    **Decoder** box. The choice is saved for that topic in the profile.
 
 **Auto** recognises JSON, text and binary data on its own.
+
+### Watch throughput
+
+Click **Overview** under a connected profile to see the whole cluster, or open
+the **Charts** tab of a topic or a consumer group. Switch between the last
+**5 min** and **1 hour**, and hover a chart for exact values. For a topic,
+**By partition** draws one line per partition (the busiest seven, the rest
+summed).
 
 ### Layout
 

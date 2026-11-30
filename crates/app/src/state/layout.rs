@@ -80,7 +80,7 @@ impl App {
         let resize = window::resize_events()
             .map(|(_id, size)| Message::WindowResized(size.width, size.height));
         let follow = self.follow_subscription();
-        let mut all = vec![resize, follow];
+        let mut all = vec![resize, follow, self.monitor_subscription()];
         if self.sidebar_drag {
             all.push(event::listen_with(drag_event));
         }

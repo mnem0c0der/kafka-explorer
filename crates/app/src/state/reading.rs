@@ -459,6 +459,7 @@ impl App {
             handle.abort();
         }
         self.reading = None;
+        self.close_monitor();
     }
 
     /// Opens the panel for `topic` with its saved decoder and loads its bounds.

@@ -9,7 +9,7 @@ repository = "https://github.com/mnem0c0der/kafka-explorer"
 
 [dependencies]
 kafka-explorer-core = { path = "../core" }
-iced = { version = "0.14", features = ["tokio", "advanced"] }
+iced = { version = "0.14", features = ["tokio", "advanced", "canvas"] }
 chrono = "0.4"
 rfd = "0.17"
 serde_json = { version = "1", features = ["preserve_order"] }

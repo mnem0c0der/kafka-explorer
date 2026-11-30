@@ -89,6 +89,12 @@ pub struct App {
     /// The window's current height: an upper bound for the left column's
     /// list viewports before they report their own.
     pub(crate) window_height: f32,
+    /// Throughput statistics of the open topic, group or cluster overview.
+    pub(crate) monitor: Option<crate::state::monitor::Monitor>,
+    /// The monitor's request in flight, aborted when it is left.
+    pub(crate) monitor_handle: Option<Handle>,
+    /// The open topic or group shows its charts instead of its table.
+    pub(crate) charts_open: bool,
 }
 
 /// `Debug` is written by hand so the typed password is never printed.
@@ -202,6 +208,21 @@ pub enum Message {
     ColumnReset(usize),
     /// The window's new width and height.
     WindowResized(f32, f32),
+    /// "Overview" of a connected profile: the cluster's statistics.
+    OpenOverview(String),
+    /// The "Charts" tab (`true`) or the table of the open topic or group.
+    ShowCharts(bool),
+    ChartWindow(crate::state::metrics::ChartWindow),
+    ChartByPartition(bool),
+    /// Time to sample the statistics on screen.
+    MonitorTick,
+    /// A topic's offsets at past times: (time, offsets) pairs.
+    MonitorHistory(
+        u64,
+        Result<Vec<(i64, Vec<kafka_explorer_core::PartitionOffset>)>, Error>,
+    ),
+    /// A sample of the statistics: its time and the offsets read.
+    MonitorSampled(u64, Result<(i64, crate::state::monitor::Sample), Error>),
 }
 
 impl fmt::Debug for Message {
@@ -306,6 +327,21 @@ impl fmt::Debug for Message {
             Message::ColumnDragged(x) => f.debug_tuple("ColumnDragged").field(x).finish(),
             Message::ColumnDragEnd => f.write_str("ColumnDragEnd"),
             Message::ColumnReset(c) => f.debug_tuple("ColumnReset").field(c).finish(),
+            Message::OpenOverview(p) => f.debug_tuple("OpenOverview").field(p).finish(),
+            Message::ShowCharts(on) => f.debug_tuple("ShowCharts").field(on).finish(),
+            Message::ChartWindow(w) => f.debug_tuple("ChartWindow").field(w).finish(),
+            Message::ChartByPartition(on) => f.debug_tuple("ChartByPartition").field(on).finish(),
+            Message::MonitorTick => f.write_str("MonitorTick"),
+            Message::MonitorHistory(id, r) => f
+                .debug_tuple("MonitorHistory")
+                .field(id)
+                .field(&r.as_ref().map(Vec::len))
+                .finish(),
+            Message::MonitorSampled(id, r) => f
+                .debug_tuple("MonitorSampled")
+                .field(id)
+                .field(&r.as_ref().map(|(at, _)| at))
+                .finish(),
             Message::WindowResized(w, h) => {
                 f.debug_tuple("WindowResized").field(w).field(h).finish()
             }
@@ -344,6 +380,9 @@ impl Message {
                 | Message::ColumnDragged(_)
                 | Message::ColumnDragEnd
                 | Message::WindowResized(..)
+                | Message::MonitorTick
+                | Message::MonitorHistory(..)
+                | Message::MonitorSampled(..)
         )
     }
 }
@@ -401,6 +440,9 @@ impl App {
             column_drag: None,
             window_width: crate::state::layout::INITIAL_WINDOW_WIDTH,
             window_height: crate::state::layout::INITIAL_WINDOW_HEIGHT,
+            monitor: None,
+            monitor_handle: None,
+            charts_open: false,
         }
     }
 
@@ -700,6 +742,22 @@ impl App {
                 self.column_reset(column);
                 Task::none()
             }
+            Message::OpenOverview(profile) => self.open_overview(profile),
+            Message::ShowCharts(on) => self.show_charts(on),
+            Message::ChartWindow(window) => {
+                self.chart_window(window);
+                Task::none()
+            }
+            Message::ChartByPartition(on) => {
+                self.chart_by_partition(on);
+                Task::none()
+            }
+            Message::MonitorTick => self.monitor_tick(),
+            Message::MonitorHistory(id, result) => self.monitor_history(id, result),
+            Message::MonitorSampled(id, result) => {
+                self.monitor_sampled(id, result);
+                Task::none()
+            }
             Message::WindowResized(width, height) => {
                 self.window_resized(width, height);
                 Task::none()
@@ -725,6 +783,9 @@ impl App {
             (Some(form), ..) => view::profile_form::view(self, form),
             (None, Some(reading), _) => view::messages::view(self, reading),
             (None, None, Some(group)) => view::groups::view(self, group),
+            (None, None, None) if matches!(self.selection, Selection::Overview { .. }) => {
+                view::overview::view(self)
+            }
             (None, None, None) => container(text(strings::NOTHING_SELECTED))
                 .center(Length::Fill)
                 .into(),
