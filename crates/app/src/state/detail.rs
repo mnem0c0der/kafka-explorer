@@ -106,7 +106,7 @@ impl Reading {
 }
 
 /// Scrolls the tree back to its first row (its offset lives in the widget).
-fn snap_tree_to_top() -> Task<Message> {
+pub(crate) fn snap_tree_to_top() -> Task<Message> {
     iced::widget::operation::snap_to(TREE_ID, iced::widget::operation::RelativeOffset::START)
 }
 

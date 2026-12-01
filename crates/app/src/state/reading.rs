@@ -290,6 +290,12 @@ impl Reading {
         matches!(self.status, ReadStatus::Running | ReadStatus::Following)
     }
 
+    /// The key of the table's last row.
+    fn newest(&self) -> Option<(i32, i64)> {
+        let last = self.window.get(self.window.len().checked_sub(1)?)?;
+        Some((last.partition, last.offset))
+    }
+
     pub fn selected_record(&self) -> Option<&Record> {
         let (p, o) = self.selected?;
         self.window.find(p, o)
@@ -712,6 +718,7 @@ impl App {
         };
         let was_following = r.status == ReadStatus::Following;
         let rows_before = (r.window.len(), r.evicted);
+        let newest_selected = r.selected.is_some() && r.selected == r.newest();
         for event in events {
             r.apply(run_id, event);
         }
@@ -719,8 +726,18 @@ impl App {
             // The stream has ended on its own.
             self.read_handle = None;
         }
+        // Like `tail -f`: with the newest row chosen, the selection and the
+        // detail move on to each record that arrives, and the table follows.
+        let mut tree = Task::none();
+        let follow_read = r.active.as_ref().is_some_and(|q| q.follow);
+        if follow_read && newest_selected && r.selected != r.newest() {
+            r.selected = r.newest();
+            r.selection_changed();
+            r.follow_tail = true;
+            tree = super::detail::snap_tree_to_top();
+        }
         if r.status != ReadStatus::Following {
-            return Task::none();
+            return tree;
         }
         let caught_up_now = !was_following;
         if caught_up_now {
@@ -736,9 +753,9 @@ impl App {
             // Past the end: the view clamps it to the last screenful, and the
             // widget is moved there too.
             r.scroll_y = r.window.len() as f32 * crate::virtual_list::ROW_HEIGHT;
-            return snap_table_to_end();
+            return Task::batch([tree, snap_table_to_end()]);
         }
-        Task::none()
+        tree
     }
 
     /// The table was scrolled to `y` in a viewport `height` high. While
@@ -1212,6 +1229,37 @@ mod tests {
             vec![ReadEvent::Record(rec(0, 41))],
         ));
         assert!(a.reading.as_ref().unwrap().scroll_y >= 42.0 * ROW);
+    }
+
+    #[test]
+    fn the_last_row_selected_follows_new_records() {
+        use crate::app::Message;
+        let (mut a, run) = following(5);
+        let _ = a.update(Message::SelectRecord(0, 4));
+        // The user had scrolled up a little; choosing the newest resumes the tail.
+        let _ = a.update(Message::TableScrolled(0.0, 2.0 * ROW));
+        let _ = a.update(Message::ReadEvents(
+            run,
+            vec![ReadEvent::Record(rec(0, 5)), ReadEvent::Record(rec(0, 6))],
+        ));
+        let r = a.reading.as_ref().unwrap();
+        assert_eq!(r.selected, Some((0, 6)));
+        assert_eq!(r.selected_record().map(|x| x.offset), Some(6));
+        assert_eq!(
+            r.detail.text().trim(),
+            "v6",
+            "the detail shows the newest value"
+        );
+        assert!(r.follow_tail && r.scroll_y >= 7.0 * ROW);
+    }
+
+    #[test]
+    fn an_earlier_row_selected_stays_put_while_following() {
+        use crate::app::Message;
+        let (mut a, run) = following(5);
+        let _ = a.update(Message::SelectRecord(0, 2));
+        let _ = a.update(Message::ReadEvents(run, vec![ReadEvent::Record(rec(0, 5))]));
+        assert_eq!(a.reading.as_ref().unwrap().selected, Some((0, 2)));
     }
 
     #[test]
