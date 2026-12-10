@@ -123,6 +123,7 @@ Download the archive for your system from the
 | System | File | |
 |---|---|---|
 | macOS (Apple Silicon) | `KafkaExplorer-<version>-macos-arm64.zip` | Unzip and move **Kafka Explorer.app** to Applications. |
+| macOS (Intel) | `KafkaExplorer-<version>-macos-x86_64.zip` | The same. |
 | Linux (x86_64) | `KafkaExplorer-<version>-linux-x86_64.tar.gz` | Unpack and run `./kafka-explorer`. A `.desktop` file and an icon are included. |
 | Windows (x86_64) | `KafkaExplorer-<version>-windows-x86_64.zip` | Unzip and run `kafka-explorer.exe`. |
 
@@ -300,7 +301,6 @@ used for screenshots and memory measurements and are absent from release builds.
   order across partitions, and the table cannot be sorted by column.
 - Groups using the new Kafka 4 consumer protocol may show an empty state and
   member count; lag is still computed from committed offsets.
-- Prebuilt macOS binaries are for Apple Silicon; on Intel Macs, build from source.
 
 ## License
 

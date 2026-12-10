@@ -1,6 +1,6 @@
 [package]
 name = "kafka-explorer-core"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Core of Kafka Explorer: cluster metadata, reading and decoding"

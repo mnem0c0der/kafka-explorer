@@ -17,8 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # One runner builds both Mac packages: macOS runners are scarce.
           - os: macos-latest
-            target: macos-arm64
+            target: macos
+            rust-targets: x86_64-apple-darwin
           - os: ubuntu-22.04
             target: linux-x86_64
           - os: windows-2022
@@ -27,6 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -38,16 +42,24 @@ jobs:
         uses: ilammy/setup-nasm@v1
       - name: Build
         run: cargo build --release --locked -p kafka-explorer
+      - name: Build (macOS, Intel)
+        if: runner.os == 'macOS'
+        run: cargo build --release --locked -p kafka-explorer --target x86_64-apple-darwin
       - name: Version
         id: version
         shell: bash
         run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: >
-          packaging/macos/bundle.sh target/release/kafka-explorer
-          ${{ steps.version.outputs.value }}
-          KafkaExplorer-${{ steps.version.outputs.value }}-${{ matrix.target }}.zip
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          lipo target/release/kafka-explorer -verify_arch arm64
+          lipo target/x86_64-apple-darwin/release/kafka-explorer -verify_arch x86_64
+          packaging/macos/bundle.sh target/release/kafka-explorer \
+            "$VERSION" "KafkaExplorer-$VERSION-macos-arm64.zip"
+          packaging/macos/bundle.sh target/x86_64-apple-darwin/release/kafka-explorer \
+            "$VERSION" "KafkaExplorer-$VERSION-macos-x86_64.zip"
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |

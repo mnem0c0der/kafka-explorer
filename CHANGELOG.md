@@ -4,6 +4,12 @@ All notable changes to Kafka Explorer are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-10
+
+### Added
+
+- A prebuilt package for Macs with an Intel processor.
+
 ## [1.1.1] - 2026-12-01
 
 ### Fixed
@@ -76,6 +82,7 @@ The first public release.
 - Prebuilt binaries for macOS (Apple Silicon), Linux (x86_64) and Windows
   (x86_64). Light and dark appearance follow the system.
 
+[1.1.2]: https://github.com/mnem0c0der/kafka-explorer/releases/tag/v1.1.2
 [1.1.1]: https://github.com/mnem0c0der/kafka-explorer/releases/tag/v1.1.1
 [1.1.0]: https://github.com/mnem0c0der/kafka-explorer/releases/tag/v1.1.0
 [1.0.0]: https://github.com/mnem0c0der/kafka-explorer/releases/tag/v1.0.0
