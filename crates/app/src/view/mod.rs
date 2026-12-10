@@ -10,6 +10,7 @@ pub mod overview;
 pub mod profile_form;
 pub mod sidebar;
 pub mod tree;
+pub mod updates;
 
 use iced::widget::{button, container, mouse_area, rule, text, text_editor};
 use iced::{Element, Length, Theme, mouse};

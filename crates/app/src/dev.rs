@@ -84,6 +84,10 @@ pub enum Step {
     Window(ChartWindow),
     /// `by-partition:on|off`.
     ByPartition(bool),
+    /// "What's new" of the notice of a newer version.
+    UpdateNotes,
+    /// "Check for updates".
+    CheckUpdates,
     Read,
     More,
     Stop,
@@ -175,6 +179,8 @@ fn parse_step(step: &str) -> Option<Step> {
             .ok()
             .filter(|&c| c < crate::state::columns::COLUMNS)
             .map(Step::ColumnReset),
+        "update-notes" if arg.is_empty() => Some(Step::UpdateNotes),
+        "check-updates" if arg.is_empty() => Some(Step::CheckUpdates),
         "read" if arg.is_empty() => Some(Step::Read),
         "more" if arg.is_empty() => Some(Step::More),
         "stop" if arg.is_empty() => Some(Step::Stop),
@@ -294,6 +300,8 @@ fn step_task(step: Step) -> Task<Message> {
                 .chain(Task::done(Message::ColumnDragEnd))
         }
         Step::ColumnReset(column) => Task::done(Message::ColumnReset(column)),
+        Step::UpdateNotes => Task::done(Message::UpdateNotes),
+        Step::CheckUpdates => Task::done(Message::CheckUpdates),
         Step::Read => Task::done(Message::ReadStart),
         Step::More => Task::done(Message::ReadMore),
         Step::Stop => Task::done(Message::ReadStop),

@@ -130,3 +130,7 @@ pub(crate) fn message_type_named(message_type: &str) -> String {
 pub(crate) fn decode_as_failed(type_name: &str, cause: &dyn Display) -> String {
     format!("Could not decode as {type_name}: {cause}")
 }
+
+pub(crate) fn versions_unreadable(detail: impl Display) -> String {
+    format!("the list of versions cannot be read: {detail}")
+}

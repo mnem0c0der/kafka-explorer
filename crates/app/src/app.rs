@@ -9,7 +9,7 @@ use iced::task::Handle;
 use iced::widget::{column, combo_box, container, pane_grid, row, text, text_editor};
 use iced::{Element, Length, Task};
 use kafka_explorer_core::{
-    Cluster, DecoderChoice, Error, GroupSummary, PartitionBounds, PartitionLag, ReadEvent,
+    Cluster, DecoderChoice, Error, GroupSummary, PartitionBounds, PartitionLag, ReadEvent, Release,
     SchemaSet, SecretStore, Settings, TopicSummary,
 };
 
@@ -95,6 +95,8 @@ pub struct App {
     pub(crate) monitor_handle: Option<Handle>,
     /// The open topic or group shows its charts instead of its table.
     pub(crate) charts_open: bool,
+    /// The check for a newer version (see `state::updates`).
+    pub(crate) updates: crate::state::updates::Updates,
 }
 
 /// `Debug` is written by hand so the typed password is never printed.
@@ -223,6 +225,18 @@ pub enum Message {
     ),
     /// A sample of the statistics: its time and the offsets read.
     MonitorSampled(u64, Result<(i64, crate::state::monitor::Sample), Error>),
+    /// "Check for updates".
+    CheckUpdates,
+    /// The versions newer than this one.
+    UpdatesChecked(Result<Vec<Release>, String>),
+    /// Shows or hides what is new in them.
+    UpdateNotes,
+    /// Closes the notice of a newer version.
+    DismissUpdate,
+    /// Opens the newer version's page in the browser.
+    OpenRelease,
+    /// The browser was started, or the address it could not be started with.
+    ReleaseOpened(Result<(), String>),
 }
 
 impl fmt::Debug for Message {
@@ -342,6 +356,15 @@ impl fmt::Debug for Message {
                 .field(id)
                 .field(&r.as_ref().map(|(at, _)| at))
                 .finish(),
+            Message::CheckUpdates => f.write_str("CheckUpdates"),
+            Message::UpdatesChecked(r) => f
+                .debug_tuple("UpdatesChecked")
+                .field(&r.as_ref().map(Vec::len))
+                .finish(),
+            Message::UpdateNotes => f.write_str("UpdateNotes"),
+            Message::DismissUpdate => f.write_str("DismissUpdate"),
+            Message::OpenRelease => f.write_str("OpenRelease"),
+            Message::ReleaseOpened(r) => f.debug_tuple("ReleaseOpened").field(r).finish(),
             Message::WindowResized(w, h) => {
                 f.debug_tuple("WindowResized").field(w).field(h).finish()
             }
@@ -383,6 +406,8 @@ impl Message {
                 | Message::MonitorTick
                 | Message::MonitorHistory(..)
                 | Message::MonitorSampled(..)
+                | Message::UpdatesChecked(_)
+                | Message::ReleaseOpened(_)
         )
     }
 }
@@ -443,6 +468,7 @@ impl App {
             monitor: None,
             monitor_handle: None,
             charts_open: false,
+            updates: crate::state::updates::Updates::new(),
         }
     }
 
@@ -758,6 +784,24 @@ impl App {
                 self.monitor_sampled(id, result);
                 Task::none()
             }
+            Message::CheckUpdates => self.check_updates(),
+            Message::UpdatesChecked(result) => {
+                self.updates_checked(result);
+                Task::none()
+            }
+            Message::UpdateNotes => {
+                self.update_notes();
+                Task::none()
+            }
+            Message::DismissUpdate => {
+                self.dismiss_update();
+                Task::none()
+            }
+            Message::OpenRelease => self.open_release(),
+            Message::ReleaseOpened(result) => {
+                self.release_opened(result);
+                Task::none()
+            }
             Message::WindowResized(width, height) => {
                 self.window_resized(width, height);
                 Task::none()
@@ -796,16 +840,17 @@ impl App {
             container(right).width(Length::Fill),
         ]
         .height(Length::Fill);
-        let errors: Vec<Element<'_, Message>> =
+        let bars: Vec<Element<'_, Message>> =
             [&self.settings_error, &self.schema_error, &self.notice]
                 .into_iter()
                 .flatten()
                 .map(|e| view::error_bar(e))
+                .chain(view::updates::notice(self))
                 .collect();
         // The bars sit in a column of their own, so `main` stays the second
         // child whether there are bars or not: Iced matches widget state by
         // position, and a shifted `main` would lose every scroll offset.
-        column![column(errors), main].into()
+        column![column(bars), main].into()
     }
 
     /// Drops a profile's connection, running tasks and selection.

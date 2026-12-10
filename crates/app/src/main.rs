@@ -33,13 +33,15 @@ fn boot() -> (App, Task<Message>) {
         // Without a settings path nothing may be saved; `settings_error` blocks it.
         app.settings_error = path_error;
     }
-    // Before the first frame only the settings are read; schemas load in the background.
+    // Before the first frame only the settings are read; schemas load and
+    // updates are looked for in the background.
     let schemas = app.load_schemas();
+    let updates = app.check_updates_at_start();
     #[cfg(debug_assertions)]
     let script = dev::script_task();
     #[cfg(not(debug_assertions))]
     let script = Task::none();
-    (app, Task::batch([schemas, script]))
+    (app, Task::batch([schemas, updates, script]))
 }
 
 /// The window's icon (Windows and Linux; macOS takes the bundle's): 64×64

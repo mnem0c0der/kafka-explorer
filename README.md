@@ -185,6 +185,19 @@ between the message table and the details, or the separators in the table
 header. Double-click the sidebar divider or a column separator to restore its
 default width. Column and sidebar widths are remembered.
 
+### Updates
+
+On start the app asks GitHub Pages for the list of published versions. If there
+is a newer one, a strip at the top says so: **What's new** lists the changes,
+**Open download page** opens the release in your browser, and **×** hides the
+strip until the next version. Nothing is downloaded or installed by the app
+itself, and nothing about you or your clusters is sent. Without internet
+access the check fails silently.
+
+**Check for updates** at the bottom of the left column checks at any time. To
+turn off the check on start, set `check_for_updates = false` in the settings
+file.
+
 ## Settings
 
 Settings are stored in a TOML file:
@@ -203,6 +216,7 @@ overwritten.
 
 ```toml
 proto_dirs = ["/path/to/protos"]
+check_for_updates = true             # false: do not look for a new version on start
 
 [[profiles]]
 name = "local"
@@ -289,6 +303,17 @@ Debug builds read `KAFKA_EXPLORER_DEV`, a `;`-separated script of UI steps
 (`connect:local;wait:3000;select-topic:local/demo-json;read`, see
 `crates/app/src/dev.rs`), and `KAFKA_EXPLORER_DEV_THEME=light|dark`. They are
 used for screenshots and memory measurements and are absent from release builds.
+
+Debug builds do not look for updates on start unless
+`KAFKA_EXPLORER_VERSIONS_URL` names a list. The published one is built from
+`CHANGELOG.md` by `packaging/pages/build.py` after each release; to try the
+notice, serve an edited copy:
+
+```bash
+packaging/pages/build.py site
+python3 -m http.server 8000 --directory site
+KAFKA_EXPLORER_VERSIONS_URL=http://localhost:8000/versions.json cargo run -p kafka-explorer
+```
 
 ## Known limitations
 

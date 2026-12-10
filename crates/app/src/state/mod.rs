@@ -12,6 +12,7 @@ pub mod reading;
 pub mod secrets;
 pub mod sidebar;
 pub mod tree;
+pub mod updates;
 
 pub use detail::DetailMode;
 pub use groups::GroupView;

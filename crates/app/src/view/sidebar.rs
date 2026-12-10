@@ -423,6 +423,8 @@ fn footer(app: &App) -> Element<'_, Message> {
         ]
         .spacing(4),
         schema_status(app),
+        rule::horizontal(1),
+        view::updates::version_line(app),
     ]
     .spacing(6)
     .padding(8)

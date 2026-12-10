@@ -1,6 +1,6 @@
 [package]
 name = "kafka-explorer-core"
-version = "1.1.2"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Core of Kafka Explorer: cluster metadata, reading and decoding"
@@ -21,6 +21,8 @@ prost-reflect = { version = "0.16", features = ["serde"] }
 protox = "0.10"
 base64 = "0.23"
 miette = "7"
+# The update check. The system's TLS, so certificates an organisation has installed are trusted.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 
 [features]
 integration = []

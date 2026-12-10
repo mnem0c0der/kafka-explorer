@@ -7,6 +7,7 @@ pub mod reader;
 pub mod secrets;
 pub mod stats;
 pub(crate) mod text;
+pub mod updates;
 pub mod window;
 
 pub use cluster::{Cluster, PartitionBounds, TopicSummary};
@@ -17,4 +18,5 @@ pub use profile::{DecoderChoice, FORBIDDEN_EXTRA, Profile, SaslMechanism, Securi
 pub use reader::{Partitions, ReadEvent, ReadRequest, Record, StartAt, active_readers};
 pub use secrets::{KeyringStore, MemoryStore, SecretStore, default_store};
 pub use stats::{GroupOffsets, PartitionOffset};
+pub use updates::{Release, Section, Version};
 pub use window::{MAX_BYTES, MAX_RECORDS, Window};

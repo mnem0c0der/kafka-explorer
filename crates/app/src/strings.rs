@@ -247,3 +247,29 @@ pub fn rate(value: f64) -> String {
     format!("{} {RATE_UNIT}", crate::view::chart::compact(value))
 }
 pub const AVERAGE: &str = "Average";
+
+// The update check.
+pub const CHECK_UPDATES: &str = "Check for updates";
+pub const CHECKING_UPDATES: &str = "Checking…";
+pub const UP_TO_DATE: &str = "You have the latest version";
+pub const WHATS_NEW: &str = "What's new";
+pub const HIDE_CHANGES: &str = "Hide changes";
+pub const OPEN_RELEASE: &str = "Open download page";
+pub const CLOSE_MARK: &str = "×";
+pub const BULLET: &str = "•";
+
+pub fn version(version: kafka_explorer_core::Version) -> String {
+    format!("Version {version}")
+}
+
+pub fn update_available(version: kafka_explorer_core::Version) -> String {
+    format!("{APP_TITLE} {version} is available")
+}
+
+pub fn check_failed(reason: &str) -> String {
+    format!("Could not check for updates: {reason}")
+}
+
+pub fn browser_failed(url: &str) -> String {
+    format!("Could not open the browser. The download page: {url}")
+}

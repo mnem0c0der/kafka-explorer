@@ -105,6 +105,13 @@ pub struct Settings {
     /// left to right without "Value"; `None` until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<Vec<f32>>,
+    /// `false` turns off the check for a new version at start; `None` (the
+    /// default) and `true` leave it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_for_updates: Option<bool>,
+    /// The newest version whose notice the user has closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_update: Option<String>,
 }
 
 fn config_err(detail: impl Into<String>) -> Error {
@@ -254,6 +261,8 @@ mod tests {
             profiles: vec![prof],
             sidebar_width: Some(312.0),
             column_widths: Some(vec![48.0, 84.0, 200.0, 150.0, 72.0]),
+            check_for_updates: Some(false),
+            dismissed_update: Some("1.2.0".into()),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p).unwrap(), s);
